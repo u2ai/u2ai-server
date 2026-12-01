@@ -228,7 +228,7 @@ export function codeModeInstruction(names = [], { facilities = null } = {}) {
 export function codeModeBudgetFor(cap = null, writing = false, { factor = 2, ceiling = 65_536 } = {}) {
     if (!Number.isSafeInteger(cap) || cap <= 0) return null;
     // The inspection turn has the reduced budget of the read.
-    if (!writing) return Math.max(4, Math.floor(cap / 8));
+    if (!writing) return Math.max(4, Math.floor(cap / 6.4));
     const mult = Number.isSafeInteger(factor) && factor > 0 ? factor : 1;
     const room = Math.round(Math.pow((Math.min(Math.floor(cap * mult), ceiling)) / ceiling, 1 / 1.5) * ceiling);
     // The budget of the write is never smaller than what the model would take anyway.
