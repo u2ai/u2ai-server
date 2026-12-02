@@ -249,6 +249,9 @@ export function createServerAgent({
                 config,
                 signal,
                 approve: frame?.approve ?? approve,
+                // **Закон трёх попыток.** Провал программы чинит модель: починке нужен
+                // клиент API, и он у агента уже есть.
+                client: await api().catch(() => null),
             });
         } catch (error) {
             answer = {

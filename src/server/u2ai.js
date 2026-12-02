@@ -784,6 +784,7 @@ export function createHub({
         signal = null,
         approve = 'ask',
         timeoutMs = toolTimeoutMs,
+        client = null,
     } = {}) {
         const answer = await requestTool(runId, name, args, { signal, timeoutMs });
         if (answer) return { ok: true, error: null, ...answer };
@@ -791,7 +792,7 @@ export function createHub({
             const decision = await requestApproval(runId, request, signal);
             return decision === 'yes' || decision === 'always';
         };
-        return await executeToolRequest(name, args, { root, config, signal, approve, approveFn });
+        return await executeToolRequest(name, args, { root, config, signal, approve, approveFn, client });
     }
 
     /**

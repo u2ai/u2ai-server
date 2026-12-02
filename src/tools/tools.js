@@ -38,6 +38,7 @@ import { readSkill, skillsDirectory } from '../agent/skills.js';
 import { suggest } from './suggest.js';
 import { screenshotPage } from './browser.js';
 import { createCodeModeRunner } from '../agent/code-mode.js';
+import { repairProgram } from '../agent/code-repair.js';
 import { accessFacilities, accessFacilityDescriptions } from '../access/facility.js';
 
 /** The categories of the tools: they drive the approval. */
@@ -461,6 +462,7 @@ export async function executeToolRequest(name, args = {}, {
     signal = null,
     approve = 'ask',
     approveFn = null,
+    client = null,
 } = {}) {
     const tool = resolveToolName(name);
     const fail = (error, approval = null) => ({
@@ -484,7 +486,7 @@ export async function executeToolRequest(name, args = {}, {
     }
 
     try {
-        const out = await executeTool(tool, args, { root, config, signal });
+        const out = await executeTool(tool, args, { root, config, signal, client });
         return {
             ok: true,
             output: typeof out?.text === 'string' ? out.text : '',
@@ -665,7 +667,7 @@ async function runScript({ root, path: file, args = [], shell = null, cwd = null
  * @exports
  * @ai.hint io
  */
-export async function executeTool(name, args = {}, { root, config = null, signal } = {}) {
+export async function executeTool(name, args = {}, { root, config = null, signal, client = null } = {}) {
     const spec = TOOL_SPECS[name];
     if (!spec) throw new Error(`There is no tool named ${name}.`);
     if (!root) throw new Error('The root of the tools is not set.');
@@ -812,6 +814,21 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 signal,
                 facilities: access,
                 facilityDescriptions: accessFacilityDescriptions(),
+                // **Закон трёх попыток.** Провал программы чинит модель: дом спрашивает
+                // её узким запросом и запускает починенную программу снова.
+                repair: client?.responses?.create
+                    ? async ({ code, reason, output, error, attempt }) => await repairProgram({
+                        client,
+                        model: null,
+                        effort: null,
+                        code,
+                        reason,
+                        output,
+                        error,
+                        attempt,
+                        signal,
+                    })
+                    : null,
             });
             const answer = await runner(params);
             return { text: answer, data: { code: params.code ?? '' } };
