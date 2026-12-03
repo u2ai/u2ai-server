@@ -220,6 +220,9 @@ export {
     createPermissionMemory,
     acpRememberKey,
 } from './acp/permissions.js';
+export { acpPathToRelative, acpRelativeToAbsolute, acpPathInRoot } from './acp/paths.js';
+export { acpTerminalLevel, createTerminalBridge } from './acp/terminal.js';
+export { acpToolDefinition, acpToolCatalog, acpCallTool } from './acp/tools.js';
 
 export {
     NOISY_DIRS,

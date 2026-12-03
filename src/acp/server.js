@@ -47,6 +47,7 @@ import {
 import { createProfile } from './profile.js';
 import { runAcpTurn } from './turn.js';
 import { acpPermissionOutcome, acpPermissionRequest } from './permissions.js';
+import { acpPathToRelative } from './paths.js';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -94,6 +95,8 @@ export function createAcpServer({
     root = process.cwd(),
     sessions = null,
     turn = null,
+    readClientFile = null,
+    writeClientFile = null,
     name = null,
     version = null,
 } = {}) {
@@ -381,6 +384,61 @@ export function createAcpServer({
                 signal: known.controller?.signal ?? null,
             });
             return resultOf(id, answer);
+        }
+
+        // The file system of the client: the editor has the unsaved buffer, so the file is
+        // read by the client, not by us.
+        if (method === ACP_METHODS.fsReadTextFile) {
+            if (!hasCapability('fs.readTextFile')) {
+                return errorOf(id, ACP_ERROR.methodNotFound, 'The client has no file system.');
+            }
+            const sessionId = String(params?.sessionId ?? '');
+            const known = await sessionOf(sessionId);
+            if (!known) return unknownSession(id, sessionId);
+            const asked = String(params?.path ?? '');
+            let relative;
+            try {
+                relative = acpPathToRelative(known.cwd, asked);
+            } catch (error) {
+                return errorOf(id, ACP_ERROR.invalidParams, error?.message ?? String(error));
+            }
+            const answer = await readClientFile?.({
+                sessionId,
+                path: asked,
+                relative,
+                ...(Number.isInteger(params?.line) ? { line: params.line } : {}),
+                ...(Number.isInteger(params?.limit) ? { limit: params.limit } : {}),
+            });
+            if (!answer) {
+                return errorOf(id, ACP_ERROR.internal, 'The file system of the client is not ready.');
+            }
+            return resultOf(id, { content: String(answer.content ?? answer.text ?? '') });
+        }
+
+        if (method === ACP_METHODS.fsWriteTextFile) {
+            if (!hasCapability('fs.writeTextFile')) {
+                return errorOf(id, ACP_ERROR.methodNotFound, 'The client has no file system.');
+            }
+            const sessionId = String(params?.sessionId ?? '');
+            const known = await sessionOf(sessionId);
+            if (!known) return unknownSession(id, sessionId);
+            const asked = String(params?.path ?? '');
+            let relative;
+            try {
+                relative = acpPathToRelative(known.cwd, asked);
+            } catch (error) {
+                return errorOf(id, ACP_ERROR.invalidParams, error?.message ?? String(error));
+            }
+            const answer = await writeClientFile?.({
+                sessionId,
+                path: asked,
+                relative,
+                content: String(params?.content ?? ''),
+            });
+            if (!answer) {
+                return errorOf(id, ACP_ERROR.internal, 'The file system of the client is not ready.');
+            }
+            return resultOf(id, {});
         }
 
         return errorOf(id ?? null, ACP_ERROR.methodNotFound, `There is no method named ${method}.`);

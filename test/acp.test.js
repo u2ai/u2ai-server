@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
+import path from 'node:path';
 
 import {
     ACP_ERROR,
@@ -34,6 +35,9 @@ import {
     acpRememberKey,
     createPermissionMemory,
 } from '../src/acp/permissions.js';
+import { acpPathInRoot, acpPathToRelative, acpRelativeToAbsolute } from '../src/acp/paths.js';
+import { acpTerminalLevel, createTerminalBridge } from '../src/acp/terminal.js';
+import { acpCallTool, acpToolCatalog, acpToolDefinition } from '../src/acp/tools.js';
 
 /**
  * A profile of a system that answers a turn with a fixed answer.
@@ -785,4 +789,296 @@ test('a refusal of the client is not an approval', async () => {
 test('an answer of the client to an unknown request changes nothing', async () => {
     const { server } = serverOf();
     assert.equal(server.resolve({ jsonrpc: '2.0', id: 'nothing', result: {} }), false);
+});
+
+// --- the paths ------------------------------------------------------------------------------------
+
+test('the path of the client becomes a path of the root', () => {
+    const root = path.resolve('/tmp/project');
+    assert.equal(acpPathToRelative(root, path.join(root, 'src', 'a.js')), 'src/a.js');
+    assert.equal(acpPathToRelative(root, root), '.');
+});
+
+test('a path outside the root is refused', () => {
+    const root = path.resolve('/tmp/project');
+    assert.throws(() => acpPathToRelative(root, path.resolve('/etc/passwd')), /outside/);
+    assert.throws(() => acpPathToRelative(root, path.resolve('/tmp/project-two/x')), /outside/);
+});
+
+test('the root is checked by its parts, not by a prefix', () => {
+    assert.equal(acpPathInRoot(path.resolve('/tmp/project'), path.resolve('/tmp/project/x')), true);
+    assert.equal(acpPathInRoot(path.resolve('/tmp/project'), path.resolve('/tmp/project-two')), false);
+});
+
+test('the path of the tools becomes an absolute path', () => {
+    const root = path.resolve('/tmp/project');
+    assert.ok(acpRelativeToAbsolute(root, 'src/a.js').endsWith('/src/a.js'));
+    assert.ok(acpRelativeToAbsolute(root, '.').endsWith('/tmp/project'));
+});
+
+// --- the terminal ---------------------------------------------------------------------------------
+
+test('the level of the terminal depends on what the client gave', () => {
+    assert.equal(acpTerminalLevel({ terminal: true }), 'native');
+    assert.equal(acpTerminalLevel({ terminal: false }, { held: true }), 'held');
+    assert.equal(acpTerminalLevel({ terminal: false }), 'local');
+    assert.equal(acpTerminalLevel(null), 'local');
+});
+
+test('the level of the terminal is decided once', () => {
+    let calls = 0;
+    const bridge = createTerminalBridge({
+        hasCapability: () => {
+            calls += 1;
+            return false;
+        },
+        runLocal: async () => ({ output: 'local' }),
+    });
+    assert.equal(bridge.level(), 'local');
+    assert.equal(bridge.level(), 'local');
+    assert.equal(calls, 1);
+});
+
+test('a client with a terminal gets its terminal', async () => {
+    const asked = [];
+    const bridge = createTerminalBridge({
+        hasCapability: () => true,
+        ask: async (method, params) => {
+            asked.push([method, params]);
+            if (method === 'terminal/create') return { terminalId: 'term_1' };
+            if (method === 'terminal/wait_for_exit') return { exitCode: 0 };
+            return { output: 'the output', truncated: false };
+        },
+    });
+    const answer = await bridge.run('npm', ['test'], { sessionId: 'sess_1' });
+    assert.equal(answer.output, 'the output');
+    assert.equal(answer.exitCode, 0);
+    assert.equal(asked[0][0], 'terminal/create');
+    assert.equal(asked[asked.length - 1][0], 'terminal/release');
+});
+
+test('a client that holds the tool runs the command itself', async () => {
+    const bridge = createTerminalBridge({
+        hasCapability: () => false,
+        held: true,
+        runHeld: async (name, args) => ({ output: `held ${name} ${args.command}`, exitCode: 0 }),
+    });
+    const answer = await bridge.run('npm', ['test']);
+    assert.equal(answer.output, 'held run_command npm');
+});
+
+test('a client that gives nothing gets the terminal of the server', async () => {
+    const bridge = createTerminalBridge({
+        hasCapability: () => false,
+        runLocal: async () => ({ output: 'local output', exitCode: 0 }),
+    });
+    const answer = await bridge.run('npm', ['test']);
+    assert.equal(answer.output, 'local output');
+});
+
+// --- the catalogue of the tools -------------------------------------------------------------------
+
+test('a tool of the catalogue keeps its description and its kind', () => {
+    const definition = acpToolDefinition({
+        name: 'write_file',
+        description: 'Write a file.',
+        parameters: { type: 'object', properties: {} },
+        category: 'write',
+    });
+    assert.equal(definition.name, 'write_file');
+    assert.equal(definition.kind, 'edit');
+    assert.equal(definition.description, 'Write a file.');
+});
+
+test('the catalogue holds the own tools and the outside ones, without a duplicate', () => {
+    const catalog = acpToolCatalog(
+        [{ name: 'read_file', category: 'read' }],
+        [{ name: 'read_file', category: 'read' }, { name: 'webdev__build', category: 'exec' }],
+    );
+    assert.equal(catalog.length, 2);
+    assert.equal(catalog[0].name, 'read_file');
+    assert.equal(catalog[1].name, 'webdev__build');
+});
+
+test('the file of the client is read by the client when it gave the file system', async () => {
+    const read = [];
+    const answer = await acpCallTool(
+        { name: 'read_file', arguments: { path: path.resolve('/tmp/project/a.js') } },
+        {
+            profile: profileOf(),
+            root: path.resolve('/tmp/project'),
+            hasCapability: (name) => name === 'fs.readTextFile',
+            readClient: async (request) => {
+                read.push(request);
+                return 'the content';
+            },
+        },
+    );
+    assert.equal(answer.ok, true);
+    assert.equal(answer.output, 'the content');
+    assert.equal(read.length, 1);
+    assert.equal(read[0].relative, 'a.js');
+});
+
+test('a file of the client outside the root is refused', async () => {
+    const answer = await acpCallTool(
+        { name: 'read_file', arguments: { path: path.resolve('/etc/passwd') } },
+        {
+            profile: profileOf(),
+            root: path.resolve('/tmp/project'),
+            hasCapability: (name) => name === 'fs.readTextFile',
+            readClient: async () => 'the content',
+        },
+    );
+    assert.equal(answer.ok, false);
+    assert.match(answer.error, /outside/);
+});
+
+test('a client without the file system leaves the file to the system', async () => {
+    const answer = await acpCallTool(
+        { name: 'read_file', arguments: { path: 'a.js' } },
+        {
+            profile: profileOf({
+                call: async (call) => ({ ok: true, output: `system ${call.name}`, summary: 'done', changes: [] }),
+            }),
+            root: path.resolve('/tmp/project'),
+            hasCapability: () => false,
+            readClient: async () => 'the content',
+        },
+    );
+    assert.equal(answer.output, 'system read_file');
+});
+
+test('the tools of the outside are asked before the tools of the system', async () => {
+    const answer = await acpCallTool(
+        { name: 'webdev__build', arguments: {} },
+        {
+            profile: profileOf({
+                call: async () => ({ ok: true, output: 'system', summary: '', changes: [] }),
+            }),
+            root: path.resolve('/tmp/project'),
+            proxy: {
+                has: (name) => name === 'webdev__build',
+                call: async () => ({ ok: true, text: 'outside', summary: 'built' }),
+            },
+        },
+    );
+    assert.equal(answer.output, 'outside');
+});
+
+// --- the file system of the client ----------------------------------------------------------------
+
+/**
+ * A server whose client reads and writes the files.
+ * @param {object} [options]
+ * @returns {{ server: object, read: object[], write: object[] }}
+ */
+function fsServerOf(options = {}) {
+    const read = [];
+    const write = [];
+    const server = createAcpServer({
+        profile: profileOf(),
+        sessions: createSessionStore({ cwd: path.resolve('/tmp/project') }),
+        turn: runAcpTurn,
+        readClientFile: async (request) => {
+            read.push(request);
+            return { content: 'the content of the file' };
+        },
+        writeClientFile: async (request) => {
+            write.push(request);
+            return {};
+        },
+        ...options,
+    });
+    return { server, read, write };
+}
+
+test('the client without the file system is not asked for it', async () => {
+    const { server } = fsServerOf();
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'fs/read_text_file',
+        params: { sessionId: 'sess_x', path: path.resolve('/tmp/project/a.js') },
+    });
+    assert.equal(answer.error.code, ACP_ERROR.methodNotFound);
+});
+
+test('the file of the client is read by the client', async () => {
+    const { server, read } = fsServerOf();
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true } } },
+    });
+    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'fs/read_text_file',
+        params: { sessionId: session.sessionId, path: path.resolve('/tmp/project/a.js') },
+    });
+    assert.equal(answer.result.content, 'the content of the file');
+    assert.equal(read.length, 1);
+    assert.equal(read[0].relative, 'a.js');
+});
+
+test('the file of the client outside the root is refused', async () => {
+    const { server, read } = fsServerOf();
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true } } },
+    });
+    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'fs/read_text_file',
+        params: { sessionId: session.sessionId, path: path.resolve('/etc/passwd') },
+    });
+    assert.equal(answer.error.code, ACP_ERROR.invalidParams);
+    assert.equal(read.length, 0);
+});
+
+test('the file is written by the client', async () => {
+    const { server, write } = fsServerOf();
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: 1, clientCapabilities: { fs: { writeTextFile: true } } },
+    });
+    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'fs/write_text_file',
+        params: { sessionId: session.sessionId, path: path.resolve('/tmp/project/b.js'), content: 'the code' },
+    });
+    assert.deepEqual(answer.result, {});
+    assert.equal(write.length, 1);
+    assert.equal(write[0].relative, 'b.js');
+    assert.equal(write[0].content, 'the code');
+});
+
+test('a client that may read may not write', async () => {
+    const { server, write } = fsServerOf();
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true } } },
+    });
+    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'fs/write_text_file',
+        params: { sessionId: session.sessionId, path: path.resolve('/tmp/project/b.js'), content: 'x' },
+    });
+    assert.equal(answer.error.code, ACP_ERROR.methodNotFound);
+    assert.equal(write.length, 0);
 });
