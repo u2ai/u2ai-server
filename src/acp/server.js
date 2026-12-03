@@ -91,6 +91,7 @@ export function createAcpServer({
     config = null,
     root = process.cwd(),
     sessions = null,
+    turn = null,
     name = null,
     version = null,
 } = {}) {
@@ -188,6 +189,29 @@ export function createAcpServer({
     };
 
     /**
+     * The session of a request, or the answer that says there is none.
+     *
+     * @param {string} sessionId
+     * @returns {Promise<object|null>}
+     * @ai.hint io
+     */
+    const sessionOf = async (sessionId) => await store.get?.(String(sessionId ?? '')) ?? null;
+
+    /**
+     * The answer that says the session is unknown.
+     *
+     * @param {string|number|null} id
+     * @param {string} sessionId
+     * @returns {object}
+     * @ai.hint pure
+     */
+    const unknownSession = (id, sessionId) => errorOf(
+        id,
+        ACP_ERROR.unknownSession,
+        `There is no session ${sessionId}.`,
+    );
+
+    /**
      * The answer of `initialize`.
      *
      * @param {object} params
@@ -276,10 +300,11 @@ export function createAcpServer({
             if (!answer) {
                 return errorOf(id, ACP_ERROR.internal, 'The sessions of the server are not ready.');
             }
-            const modes = await modesOf();
+            // The modes of the session are the modes of its system: the store knows them.
+            const modes = modesOf(answer.modes);
             return resultOf(id, {
                 sessionId: answer.sessionId,
-                ...(modes.length ? { modes } : {}),
+                ...(modes.availableModes.length ? { modes } : {}),
             });
         }
 
@@ -298,23 +323,57 @@ export function createAcpServer({
 
         if (method === ACP_METHODS.sessionClose) {
             const sessionId = String(params?.sessionId ?? '');
-            const known = await store.get?.(sessionId);
-            if (!known) return errorOf(id, ACP_ERROR.unknownSession, `There is no session ${sessionId}.`);
+            const known = await sessionOf(sessionId);
+            if (!known) return unknownSession(id, sessionId);
             await store.close?.(sessionId);
             return resultOf(id, {});
+        }
+
+        if (method === ACP_METHODS.sessionSetMode) {
+            const sessionId = String(params?.sessionId ?? '');
+            const known = await sessionOf(sessionId);
+            if (!known) return unknownSession(id, sessionId);
+            const modeId = String(params?.modeId ?? '');
+            const answer = await store.setMode?.(sessionId, modeId);
+            if (!answer) {
+                return errorOf(id, ACP_ERROR.invalidParams, `There is no mode named ${modeId}.`);
+            }
+            // The client must learn that the mode changed: the notification is the way of it.
+            notify(sessionId, {
+                sessionUpdate: 'current_mode_update',
+                currentModeId: String(answer.id ?? modeId),
+            });
+            return resultOf(id, {});
+        }
+
+        if (method === ACP_METHODS.sessionPrompt) {
+            const sessionId = String(params?.sessionId ?? '');
+            const known = await sessionOf(sessionId);
+            if (!known) return unknownSession(id, sessionId);
+            const prompt = Array.isArray(params?.prompt) ? params.prompt : [];
+            const answer = await runTurn({
+                session: known,
+                prompt,
+                signal: known.controller?.signal ?? null,
+            });
+            return resultOf(id, answer);
         }
 
         return errorOf(id ?? null, ACP_ERROR.methodNotFound, `There is no method named ${method}.`);
     };
 
     /**
-     * The modes of the profile: the ways the agent may work.
+     * The modes of a session: the ways the agent may work.
      *
-     * @returns {Promise<{ currentModeId: string, availableModes: object[] }>}
-     * @ai.hint io
+     * The modes come from the session — the store got them from the system when the
+     * session was opened. The profile is not asked again: the session knows its own
+     * modes, and a session that has none has none.
+     *
+     * @param {object[]} list the modes of the session
+     * @returns {{ currentModeId: string, availableModes: object[] }}
+     * @ai.hint pure
      */
-    const modesOf = async () => {
-        const list = await profile.modes();
+    const modesOf = (list) => {
         const modes = Array.isArray(list) ? list.filter(isRecord) : [];
         if (!modes.length) return { currentModeId: '', availableModes: [] };
         return {
@@ -325,6 +384,53 @@ export function createAcpServer({
                 ...(mode.description ? { description: String(mode.description) } : {}),
             })),
         };
+    };
+
+    /**
+     * The turn: the user said something, the agent answers.
+     *
+     * The work of the turn is the business of the **profile**: the profile asks the model
+     * and gives the events of the work back. The server only turns those events into the
+     * notifications of the protocol and ends the turn with the reason it stopped.
+     *
+     * The function of the turn is passed from the outside (`options.turn`), so the file
+     * stays vendored: the system decides how a turn is run.
+     *
+     * @param {{ session: object, prompt: object[], signal: AbortSignal|null }} request
+     * @returns {Promise<object>} the answer of the prompt
+     * @ai.hint io
+     */
+    const runTurn = async ({ session, prompt, signal }) => {
+        if (typeof turn !== 'function') {
+            throw new Error('The server of the protocol has no way to run a turn.');
+        }
+        return await turn({
+            session,
+            prompt,
+            signal,
+            profile,
+            ask,
+            hasCapability,
+            update: (update) => notify(session.sessionId, update),
+        });
+    };
+
+    /**
+     * The notification of the protocol: `session/update`.
+     *
+     * @param {string} sessionId
+     * @param {object} update
+     * @returns {void}
+     * @ai.hint pure
+     */
+    const notify = (sessionId, update) => {
+        const transport = transportOf();
+        if (!transport) return;
+        transport({
+            jsonrpc: '2.0',
+            method: ACP_METHODS.sessionUpdate,
+            params: { sessionId, update },
+        });
     };
 
     /**

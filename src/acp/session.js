@@ -1,0 +1,288 @@
+/**
+ * @file src/acp/session.js
+ * @module acp/session
+ * @purpose The sessions of the Agent Client Protocol: what a session is, where it lives and
+ *          how it ends.
+ *
+ *   A session is one conversation over one working directory. The protocol knows it by its
+ *   id, and the client carries it from the answer of `session/new` to every later request.
+ *
+ *   The store of the sessions lives here, and it is common to every package of the house:
+ *   the file is vendored byte for byte. What differs is the **state** of a session — what
+ *   the system writes into it and what it signs with it — and that is the business of the
+ *   system, not of the protocol. So the store takes a `state` function from the outside:
+ *   the house asks it to write the state of the session, and the house answers in its own
+ *   way (the law of the project: `.ai/tmp/<id>/session.json` and the contract).
+ *
+ *   The rules of the store:
+ *
+ *   - the id of a session is unique and never reused;
+ *   - the root of a session is absolute and is the boundary of every path of the session;
+ *   - a session that is closed is gone — the client gets `-32002` for it afterwards;
+ *   - the state of a session dies with it, unless the system keeps it.
+ *
+ * @depends node:crypto, acp/protocol
+ * @usedBy acp/server, cli
+ * @exports createSessionStore, acpSessionId
+ * @ai.tags acp, session
+ * @ai.hint io
+ */
+
+import { randomUUID } from 'node:crypto';
+
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * The id of a session.
+ *
+ * The prefix says what the id is: a client that keeps the ids of two agents apart sees
+ * at once whose session it is.
+ *
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function acpSessionId() {
+    return `sess_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+}
+
+/**
+ * Create the store of the sessions.
+ *
+ * @param {{ root?: string, cwd?: string|null, state?: Function|null, modes?: Function|null,
+ *           model?: string|null, effort?: string|null, id?: Function|null }} [options]
+ *   `state` writes the state of a session: `async (session, { status }) => {}`. The house
+ *   signs it in the law of the project.
+ * @returns {object} the store of the sessions
+ * @exports
+ * @ai.hint io
+ */
+export function createSessionStore({
+    root = process.cwd(),
+    cwd = null,
+    state = null,
+    modes = null,
+    model = null,
+    effort = null,
+    id = acpSessionId,
+} = {}) {
+    /** @type {Map<string, object>} */
+    const sessions = new Map();
+
+    /**
+     * The session as the client sees it.
+     *
+     * @param {object} session
+     * @returns {object}
+     * @ai.hint pure
+     */
+    const publicSession = (session) => ({
+        sessionId: session.sessionId,
+        cwd: session.cwd,
+        title: session.title,
+        updatedAt: session.updatedAt,
+    });
+
+    /**
+     * The modes of the system: the ways the agent may work.
+     *
+     * @returns {Promise<object[]>}
+     * @ai.hint io
+     */
+    const modesOf = async () => {
+        if (typeof modes !== 'function') return [];
+        const list = await modes();
+        return Array.isArray(list) ? list.filter(isRecord) : [];
+    };
+
+    /**
+     * The state of a session, written by the system.
+     *
+     * @param {object} session
+     * @param {string} status
+     * @returns {Promise<void>}
+     * @ai.hint io
+     */
+    const writeState = async (session, status) => {
+        session.updatedAt = new Date().toISOString();
+        if (typeof state !== 'function') return;
+        try {
+            await state(session, { status });
+        } catch { /* the state is a hint: a failure is never a crash */ }
+    };
+
+    return {
+        /**
+         * The list of the sessions: what `session/list` answers.
+         *
+         * @param {{ cwd?: string }} [request]
+         * @returns {Promise<object[]>}
+         * @ai.hint io
+         */
+        async list(request = {}) {
+            const wanted = typeof request.cwd === 'string' ? request.cwd : null;
+            const out = [];
+            for (const session of sessions.values()) {
+                if (wanted && session.cwd !== wanted) continue;
+                out.push(publicSession(session));
+            }
+            return out;
+        },
+
+        /**
+         * One session by its id, or null.
+         *
+         * @param {string} sessionId
+         * @returns {Promise<object|null>}
+         * @ai.hint io
+         */
+        async get(sessionId) {
+            return sessions.get(String(sessionId ?? '')) ?? null;
+        },
+
+        /**
+         * Open a session.
+         *
+         * @param {{ cwd?: string, mcpServers?: object[], systemPrompt?: object,
+         *           clientCapabilities?: object }} request
+         * @returns {Promise<object|null>}
+         * @ai.hint io
+         */
+        async create(request = {}) {
+            const asked = typeof request.cwd === 'string' ? request.cwd.trim() : '';
+            const base = asked || cwd || root;
+            const session = {
+                sessionId: id(),
+                cwd: base,
+                title: '',
+                updatedAt: new Date().toISOString(),
+                createdAt: new Date().toISOString(),
+                status: 'running',
+                model: model ?? null,
+                effort: effort ?? null,
+                modes: await modesOf(),
+                mcpServers: Array.isArray(request.mcpServers) ? request.mcpServers : [],
+                systemPrompt: isRecord(request.systemPrompt) ? request.systemPrompt : null,
+                clientCapabilities: isRecord(request.clientCapabilities) ? request.clientCapabilities : {},
+                controller: new AbortController(),
+                changes: [],
+            };
+            sessions.set(session.sessionId, session);
+            return session;
+        },
+
+        /**
+         * Forget a session: the client asked it to be gone.
+         *
+         * @param {string} sessionId
+         * @returns {Promise<void>}
+         * @ai.hint io
+         */
+        async remove(sessionId) {
+            const session = sessions.get(String(sessionId ?? ''));
+            if (!session) return;
+            session.controller.abort();
+            sessions.delete(session.sessionId);
+            await writeState(session, 'removed');
+        },
+
+        /**
+         * Close a session: the work of it stops and the resources of it are freed.
+         *
+         * @param {string} sessionId
+         * @returns {Promise<void>}
+         * @ai.hint io
+         */
+        async close(sessionId) {
+            const session = sessions.get(String(sessionId ?? ''));
+            if (!session) return;
+            session.controller.abort();
+            session.status = 'closed';
+            sessions.delete(session.sessionId);
+            await writeState(session, 'closed');
+        },
+
+        /**
+         * Cancel the work of a session without closing it.
+         *
+         * @param {string} sessionId
+         * @returns {Promise<void>}
+         * @ai.hint io
+         */
+        async cancel(sessionId) {
+            const session = sessions.get(String(sessionId ?? ''));
+            if (!session) return;
+            session.controller.abort();
+            session.status = 'cancelled';
+        },
+
+        /**
+         * Change the mode of a session.
+         *
+         * The mode is the way the agent works: the same tools, another behaviour. The
+         * modes of a session are the modes of its system — the profile names them.
+         *
+         * @param {string} sessionId
+         * @param {string} modeId
+         * @returns {Promise<object|null>} the new mode, or null when there is no such mode
+         * @ai.hint io
+         */
+        async setMode(sessionId, modeId) {
+            const session = sessions.get(String(sessionId ?? ''));
+            if (!session) return null;
+            const modes = Array.isArray(session.modes) ? session.modes : [];
+            const mode = modes.find((item) => String(item?.id ?? '') === String(modeId ?? ''));
+            if (!mode) return null;
+            session.mode = String(mode.id);
+            session.updatedAt = new Date().toISOString();
+            await writeState(session, 'running');
+            return mode;
+        },
+
+        /**
+         * The state of a session, written by the system.
+         *
+         * @param {object} session
+         * @param {string} status
+         * @returns {Promise<void>}
+         * @ai.hint io
+         */
+        async writeState(session, status) {
+            await writeState(session, status);
+        },
+
+        /**
+         * The sessions as they are now: the map itself, for the system that owns it.
+         * @returns {Map<string, object>}
+         * @ai.hint pure
+         */
+        all() {
+            return sessions;
+        },
+    };
+}
+
+/**
+ * The write of the state of a session.
+ *
+ * The helper lives here so that the store and the system agree on the shape of the
+ * state. The house writes it into the law of the project.
+ *
+ * @param {object} session
+ * @param {string} status
+ * @returns {object}
+ * @ai.hint pure
+ */
+export function acpSessionState(session, status) {
+    return {
+        sessionId: session?.sessionId ?? '',
+        cwd: session?.cwd ?? '',
+        title: session?.title ?? '',
+        model: session?.model ?? null,
+        effort: session?.effort ?? null,
+        status,
+        createdAt: session?.createdAt ?? null,
+        updatedAt: new Date().toISOString(),
+        changes: Array.isArray(session?.changes) ? session.changes : [],
+    };
+}

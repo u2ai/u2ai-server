@@ -26,6 +26,7 @@ import {
 import { startAcpStdio } from '../src/acp/stdio.js';
 import { createAcpServer } from '../src/acp/server.js';
 import { createProfile, isProfile, checkProfile } from '../src/acp/profile.js';
+import { createSessionStore, acpSessionId, acpSessionState } from '../src/acp/session.js';
 
 /**
  * A profile of a system that answers a turn with a fixed answer.
@@ -284,4 +285,115 @@ test('the transport survives a broken line', async () => {
     assert.equal(lines.length, 2);
     assert.equal(lines[1].id, 2);
     handle.close();
+});
+
+// --- the sessions ----------------------------------------------------------------------------------
+
+test('the store opens a session and gives it an id', async () => {
+    const store = createSessionStore({ cwd: '/tmp/project' });
+    const session = await store.create({ cwd: '/tmp/project' });
+    assert.match(session.sessionId, /^sess_/);
+    assert.equal(session.cwd, '/tmp/project');
+    assert.equal((await store.get(session.sessionId)).sessionId, session.sessionId);
+});
+
+test('the id of a session is never the same twice', () => {
+    const ids = new Set([acpSessionId(), acpSessionId(), acpSessionId()]);
+    assert.equal(ids.size, 3);
+});
+
+test('a closed session is gone and the client is told so', async () => {
+    const store = createSessionStore({ cwd: '/tmp/project' });
+    const session = await store.create({ cwd: '/tmp/project' });
+    await store.close(session.sessionId);
+    assert.equal(await store.get(session.sessionId), null);
+    const server = createAcpServer({ profile: profileOf(), sessions: store });
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/close',
+        params: { sessionId: session.sessionId },
+    });
+    assert.equal(answer.error.code, ACP_ERROR.unknownSession);
+});
+
+test('the state of a session is written by the system', async () => {
+    const written = [];
+    const store = createSessionStore({
+        cwd: '/tmp/project',
+        state: async (session, { status }) => { written.push([session.sessionId, status]); },
+    });
+    const session = await store.create({ cwd: '/tmp/project' });
+    await store.close(session.sessionId);
+    assert.deepEqual(written, [[session.sessionId, 'closed']]);
+});
+
+test('the state of a session has the fields the house signs', () => {
+    const state = acpSessionState({ sessionId: 'sess_x', cwd: '/tmp/p', title: 't' }, 'closed');
+    assert.equal(state.sessionId, 'sess_x');
+    assert.equal(state.cwd, '/tmp/p');
+    assert.equal(state.status, 'closed');
+    assert.deepEqual(state.changes, []);
+});
+
+test('the modes of a session come from the system', async () => {
+    const store = createSessionStore({
+        cwd: '/tmp/project',
+        modes: async () => [
+            { id: 'ask', name: 'Ask', description: 'Ask without changes.' },
+            { id: 'code', name: 'Code', description: 'Do the work.' },
+        ],
+    });
+    const session = await store.create({ cwd: '/tmp/project' });
+    assert.equal(session.modes.length, 2);
+    const changed = await store.setMode(session.sessionId, 'code');
+    assert.equal(changed.id, 'code');
+    assert.equal((await store.get(session.sessionId)).mode, 'code');
+});
+
+test('a mode the session does not have is refused', async () => {
+    const store = createSessionStore({ cwd: '/tmp/project', modes: async () => [{ id: 'ask', name: 'Ask' }] });
+    const session = await store.create({ cwd: '/tmp/project' });
+    assert.equal(await store.setMode(session.sessionId, 'nope'), null);
+});
+
+test('the answer of session/new carries the modes of the system', async () => {
+    const store = createSessionStore({
+        cwd: '/tmp/project',
+        modes: async () => [{ id: 'ask', name: 'Ask' }, { id: 'code', name: 'Code' }],
+    });
+    const server = createAcpServer({ profile: profileOf(), sessions: store });
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/new',
+        params: { cwd: '/tmp/project' },
+    });
+    assert.equal(answer.result.modes.currentModeId, 'ask');
+    assert.equal(answer.result.modes.availableModes.length, 2);
+    assert.equal(answer.result.modes.availableModes[1].id, 'code');
+});
+
+test('a session that is closed is removed from the list', async () => {
+    const store = createSessionStore({ cwd: '/tmp/project' });
+    const session = await store.create({ cwd: '/tmp/project' });
+    const server = createAcpServer({ profile: profileOf(), sessions: store });
+    await server.handle({ jsonrpc: '2.0', id: 1, method: 'session/delete', params: { sessionId: session.sessionId } });
+    const list = await server.handle({ jsonrpc: '2.0', id: 2, method: 'session/list' });
+    assert.equal(list.result.sessions.length, 0);
+});
+
+test('the list of the sessions is filtered by the working directory', async () => {
+    const store = createSessionStore({ cwd: '/tmp/project' });
+    await store.create({ cwd: '/tmp/one' });
+    await store.create({ cwd: '/tmp/two' });
+    const server = createAcpServer({ profile: profileOf(), sessions: store });
+    const list = await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/list',
+        params: { cwd: '/tmp/one' },
+    });
+    assert.equal(list.result.sessions.length, 1);
+    assert.equal(list.result.sessions[0].cwd, '/tmp/one');
 });
