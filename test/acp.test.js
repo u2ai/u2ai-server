@@ -51,9 +51,14 @@ import {
     acpSessionStateFile,
     createAcpHouse,
 } from '../src/acp/house.js';
+import { createServerProfile, SERVER_MODES } from '../src/acp/profile-server.js';
 import { readFile } from 'node:fs/promises';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..');
 
 /**
  * A profile of a system that answers a turn with a fixed answer.
@@ -1424,4 +1429,117 @@ test('the turn writes the exchange into the history of the session', async () =>
     assert.equal(written[1].role, 'agent');
     assert.equal(written[1].content, 'the answer');
     assert.equal(written[1].stopReason, 'end_turn');
+});
+
+// --- the profile of the server ---------------------------------------------------------------------
+
+test('the profile of the server names itself', () => {
+    const profile = createServerProfile({ config: null, hub: null });
+    assert.equal(profile.name, 'ai-serve');
+    assert.equal(profile.title, 'Universal-AI server');
+});
+
+test('the profile of the server offers the modes of the house', async () => {
+    const profile = createServerProfile({ config: null, hub: null });
+    const modes = await profile.modes();
+    assert.equal(modes.length, SERVER_MODES.length);
+    assert.deepEqual(modes.map((mode) => mode.id), ['ask', 'plan', 'code', 'auto']);
+});
+
+test('the catalogue of the profile holds the tools of the server', async () => {
+    const profile = createServerProfile({ config: null, hub: null });
+    const tools = await profile.tools();
+    assert.ok(tools.length > 0);
+    assert.ok(tools.some((tool) => tool.name === 'read_file'));
+    assert.equal(tools.find((tool) => tool.name === 'read_file').category, 'read');
+});
+
+test('the catalogue of the profile holds the tools of the clients of the bus', async () => {
+    const profile = createServerProfile({
+        config: null,
+        hub: {
+            listClientTools: () => [{
+                name: 'vscode__read_file',
+                description: 'Read a file of the editor.',
+                parameters: { type: 'object', properties: {} },
+                category: 'client',
+            }],
+        },
+    });
+    const tools = await profile.tools();
+    assert.ok(tools.some((tool) => tool.name === 'vscode__read_file'));
+});
+
+test('the tools of the profile are cut by the configuration', async () => {
+    const profile = createServerProfile({ config: { tools: { write: false, allowWrite: false } }, hub: null });
+    const tools = await profile.tools();
+    assert.ok(tools.some((tool) => tool.name === 'read_file'));
+    assert.ok(!tools.some((tool) => tool.name === 'write_file'));
+});
+
+test('a call of a tool of the profile goes through the bus', async () => {
+    const calls = [];
+    const profile = createServerProfile({
+        config: null,
+        hub: {
+            runTool: async (runId, name, args, options) => {
+                calls.push([runId, name, args, options.root]);
+                return { ok: true, output: 'the answer of the bus', summary: 'done', changes: [] };
+            },
+        },
+    });
+    const answer = await profile.call({ name: 'read_file', arguments: { path: 'a.js' } }, { root: '/tmp/project' });
+    assert.equal(answer.ok, true);
+    assert.equal(answer.output, 'the answer of the bus');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][1], 'read_file');
+    assert.equal(calls[0][3], '/tmp/project');
+});
+
+test('the command acp is in the list of the commands', async () => {
+    const { COMMAND_NAMES } = await import('../src/help.js');
+    assert.ok(COMMAND_NAMES.includes('acp'));
+});
+
+test('the command acp answers over stdio and keeps stdout clean', async () => {
+    const { spawn } = await import('node:child_process');
+    const child = spawn(process.execPath, [path.join(root, 'bin', 'ai-serve.js'), 'acp'], {
+        cwd: root,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+    });
+    try {
+        const lines = [];
+        child.stdout.setEncoding('utf8');
+        let buffer = '';
+        child.stdout.on('data', (chunk) => {
+            buffer += chunk;
+            let index = buffer.indexOf('\n');
+            while (index >= 0) {
+                const line = buffer.slice(0, index).trim();
+                buffer = buffer.slice(index + 1);
+                index = buffer.indexOf('\n');
+                if (line) lines.push(JSON.parse(line));
+            }
+        });
+        child.stdin.write(`${JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true } } },
+        })}\n`);
+
+        const started = Date.now();
+        while (!lines.length && Date.now() - started < 20_000) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        assert.equal(lines.length, 1, 'the agent must answer initialize');
+        assert.equal(lines[0].result.protocolVersion, 1);
+        assert.equal(lines[0].result.agentInfo.name, 'ai-serve');
+        // The stdout of the process belongs to the protocol: nothing else goes there.
+        assert.deepEqual(Object.keys(lines[0]).sort(), ['id', 'jsonrpc', 'result']);
+    } finally {
+        child.stdin.end();
+        child.kill();
+    }
 });

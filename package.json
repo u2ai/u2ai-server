@@ -11,7 +11,8 @@
     "./worker": "./src/shared/house/worker.js",
     "./code-mode": "./src/shared/house/code-mode.js",
     "./code-libraries": "./src/shared/house/code-libraries.js",
-    "./ramdisk": "./src/access/ramdisk.js"
+    "./ramdisk": "./src/access/ramdisk.js",
+    "./acp": "./src/acp/index.js"
   },
   "bin": {
     "ai-serve": "./bin/ai-serve.js",

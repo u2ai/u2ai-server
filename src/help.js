@@ -10,6 +10,7 @@
 export const COMMAND_NAMES = Object.freeze([
     'serve',
     'mcp',
+    'acp',
     'tools',
     'skills',
     'agent',
@@ -42,6 +43,9 @@ Interface:
 Commands:
   serve                Run the bus, the HTTP bridge and the MCP server. Writes serve.json.
   mcp                  Run the MCP server only: stdio by default, HTTP with --http.
+  acp                  Run the Agent Client Protocol agent: stdio, for an editor.
+                        The editor starts this command and speaks ACP over stdin/stdout;
+                        the tools of the editor reach the model through it.
   tools                List the tools of the package (name, category, risk).
   skills               List the installed Agent Skills of the project and the user.
   agent <task>         Run a one-off task as an AI agent.

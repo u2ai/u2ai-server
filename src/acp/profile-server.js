@@ -1,0 +1,223 @@
+/**
+ * @file src/acp/profile-server.js
+ * @module acp/profile-server
+ * @purpose The profile of the server: the general agent of the house, speaking the Agent
+ *          Client Protocol.
+ *
+ *   This is the difference between this system and the others of the house, and it is
+ *   small: the name, the catalogue of the tools, the executor of a call and the answer of
+ *   a turn.
+ *
+ *   The executor goes through the **hub** — the bus of the server — and not around it.
+ *   That is the whole point of the house: a client that holds a tool runs it itself, so
+ *   the editor keeps its files and its terminal, and the agent asks the bus. The bus
+ *   already knows how to ask the client for the rights of a tool, and the tools of the
+ *   clients of the bus (`vscode__read_file` and the like) are in the catalogue beside
+ *   the own tools.
+ *
+ *   So the same door serves two kinds of clients: the extension of the house, that
+ *   speaks the bus, and any editor of the world, that speaks ACP.
+ *
+ * @depends tools/tools, server/agent, roles/index, acp/profile
+ * @usedBy cli, acp/index
+ * @exports createServerProfile, SERVER_MODES
+ * @ai.tags acp, profile, server
+ * @ai.hint io
+ */
+
+import { TOOL_NAMES, TOOL_SPECS, toolAllowed } from '../tools/tools.js';
+import { createProfile } from './profile.js';
+
+/**
+ * The modes of the server: the ways the agent may work.
+ *
+ * The mode is the third dimension of the house: the tools are the second, and the role
+ * of the agent is the first. A mode says how the agent behaves with the tools it has.
+ *
+ * | Режим | Что делает |
+ * |---|---|
+ * | `ask` | читает и отвечает; ничего не меняет |
+ * | `plan` | роль `director`: план публикуется как `plan` протокола |
+ * | `code` | полный доступ к инструментам |
+ * | `auto` | по умолчанию: анализ, план, работа |
+ *
+ * @type {ReadonlyArray<Readonly<{ id: string, name: string, description: string }>>}
+ * @exports
+ */
+export const SERVER_MODES = Object.freeze([
+    Object.freeze({ id: 'ask', name: 'Ask', description: 'Read the project and answer. Nothing is changed.' }),
+    Object.freeze({ id: 'plan', name: 'Plan', description: 'Write the plan of the work and show it. Nothing is changed.' }),
+    Object.freeze({ id: 'code', name: 'Code', description: 'Do the work with the tools of the catalog.' }),
+    Object.freeze({ id: 'auto', name: 'Auto', description: 'Analyze, plan, and do the work.' }),
+]);
+
+/**
+ * Create the profile of the server.
+ *
+ * @param {{ config?: object|null, hub?: object|null, root?: string, model?: string|null,
+ *           approve?: string, agent?: object|null, client?: object|null }} [options]
+ *   `hub` — шина сервера: через неё идут все вызовы инструментов, и через неё же
+ *   спрашиваются права.
+ * @returns {object} the profile
+ * @exports
+ * @ai.hint io
+ */
+export function createServerProfile({
+    config = null,
+    hub = null,
+    root = process.cwd(),
+    model = null,
+    approve = 'ask',
+    agent = null,
+    client = null,
+} = {}) {
+    /**
+     * The catalogue of the tools: its own tools and the tools of the clients of the bus.
+     *
+     * The tools of the clients carry the name of своего клиента: `vscode__read_file`.
+     * So the editor's file system and the editor's terminal reach the model beside the
+     * own tools of the server.
+     *
+     * @returns {Promise<object[]>}
+     * @ai.hint io
+     */
+    const tools = async () => {
+        const own = TOOL_NAMES
+            .filter((name) => toolAllowed(name, config))
+            .map((name) => ({
+                name,
+                description: TOOL_SPECS[name]?.description ?? '',
+                parameters: TOOL_SPECS[name]?.parameters ?? { type: 'object', properties: {} },
+                category: TOOL_SPECS[name]?.category ?? null,
+            }));
+        const external = typeof hub?.listClientTools === 'function'
+            ? hub.listClientTools().map((tool) => ({
+                name: tool.name,
+                description: tool.description ?? '',
+                parameters: tool.parameters ?? { type: 'object', properties: {} },
+                category: tool.category ?? 'client',
+            }))
+            : [];
+        return [...own, ...external];
+    };
+
+    /**
+     * Run a tool: through the bus.
+     *
+     * The bus спрашивает держателя инструмента, и клиент исполняет его сам. Когда
+     * держателя нет — инструмент исполняет сервер, и права спрашивает шина.
+     *
+     * @param {{ name: string, arguments?: object }} call
+     * @param {{ root?: string }} [context]
+     * @returns {Promise<{ ok: boolean, output: string, summary: string, changes: object[], error: string|null }>}
+     * @ai.hint io
+     */
+    const call = async (call, context = {}) => {
+        const name = String(call?.name ?? '');
+        const args = call?.arguments && typeof call.arguments === 'object' ? call.arguments : {};
+        const base = context.root ?? root;
+        if (hub && typeof hub.runTool === 'function') {
+            const answer = await hub.runTool(context.runId ?? '', name, args, {
+                root: base,
+                config,
+                approve,
+                client,
+            });
+            return {
+                ok: Boolean(answer?.ok),
+                output: typeof answer?.output === 'string' ? answer.output : '',
+                summary: typeof answer?.summary === 'string' ? answer.summary : '',
+                changes: Array.isArray(answer?.changes) ? answer.changes : [],
+                error: answer?.error ?? null,
+            };
+        }
+        // Без шины сервер исполняет инструмент сам — но с теми же правилами.
+        const { executeToolRequest } = await import('../tools/tools.js');
+        const answer = await executeToolRequest(name, args, {
+            root: base,
+            config,
+            approve,
+            client,
+        });
+        return {
+            ok: Boolean(answer?.ok),
+            output: typeof answer?.output === 'string' ? answer.output : '',
+            summary: typeof answer?.summary === 'string' ? answer.summary : '',
+            changes: Array.isArray(answer?.changes) ? answer.changes : [],
+            error: answer?.error ?? null,
+        };
+    };
+
+    /**
+     * The turn: the agent of the bus answers.
+     *
+     * @param {{ prompt: string, parts?: object[], session?: object, signal?: AbortSignal|null,
+     *           tools?: object[], onEvent?: Function|null }} request
+     * @returns {Promise<{ text: string, stopReason?: string }>}
+     * @ai.hint io
+     */
+    const ask = async ({ prompt, parts = [], session = null, signal = null, tools: catalog = [], onEvent = null }) => {
+        if (!agent || typeof agent.start !== 'function') {
+            throw new Error('The agent of the server is not ready.');
+        }
+        // The agent of the bus работает через свой run: маршрут и права — его.
+        const run = {
+            id: session?.sessionId ?? `acp-${Date.now().toString(36)}`,
+            cwd: session?.cwd ?? root,
+            controller: { signal },
+        };
+        const events = [];
+        const answer = await agent.answer?.({
+            run,
+            prompt: String(prompt ?? ''),
+            parts,
+            tools: catalog.map((tool) => tool?.name).filter(Boolean),
+            onEvent: (event) => {
+                events.push(event);
+                onEvent?.(event);
+            },
+        });
+        if (answer && typeof answer.text === 'string') {
+            return { text: answer.text, stopReason: answer.stopReason ?? 'end_turn' };
+        }
+        // The agent of the bus не умеет отвечать напрямую — тогда работает сам цикл роли.
+        const { createRoleAsk } = await import('../roles/index.js');
+        const api = client ?? await createApi(config);
+        const loop = createRoleAsk({
+            client: api,
+            config,
+            root: run.cwd,
+            tools: catalog.map((tool) => tool?.name).filter(Boolean),
+            model,
+            effort: config?.reasoning?.effort ?? null,
+            summary: config?.reasoning?.summary ?? null,
+            maxTurns: config?.limits?.maxTurns ?? 24,
+            signal,
+            onEvent,
+        });
+        const result = await loop({ prompt: String(prompt ?? '') });
+        return { text: result?.text ?? '', stopReason: result?.limitReached ? 'max_turn_requests' : 'end_turn' };
+    };
+
+    return createProfile({
+        name: 'ai-serve',
+        title: 'Universal-AI server',
+        version: '0.3.0',
+        tools,
+        call,
+        ask,
+        modes: async () => SERVER_MODES.map((mode) => ({ ...mode })),
+    });
+}
+
+/**
+ * The API client of the house.
+ *
+ * @param {object|null} config
+ * @returns {Promise<object>}
+ * @ai.hint io
+ */
+async function createApi(config) {
+    const { createClient } = await import('../openai/client.js');
+    return await createClient({ config: config ?? {}, env: process.env });
+}

@@ -25,6 +25,13 @@ import { createHub } from './server/u2ai.js';
 import { createServerAgent } from './server/agent.js';
 import { createMcpServer, startHttpServer, newMcpToken } from './server/mcp.js';
 import { startStdioServer } from './server/stdio.js';
+import { startAcpStdio } from './acp/stdio.js';
+import { createAcpServer } from './acp/server.js';
+import { createSessionStore } from './acp/session.js';
+import { createServerProfile } from './acp/profile-server.js';
+import { createAcpHouse } from './acp/house.js';
+import { connectServers } from './client/proxy.js';
+import { acpProxyFromConnections } from './acp/proxy.js';
 import { createClient } from './openai/client.js';
 import { completeAtCursor } from './agent/autocomplete.js';
 import { discoverSkills, skillsDirectory } from './agent/skills.js';
@@ -684,6 +691,113 @@ async function commandComplete(opts) {
 }
 
 /**
+ * The `acp` command: the agent of the Agent Client Protocol, over stdio.
+ *
+ * The editor starts this command as a child process and talks to it over stdin and
+ * stdout. The rule of the protocol is strict: **nothing goes to stdout except the ACP
+ * messages**, so the log of the service goes to stderr.
+ *
+ * The agent of the command is the **general agent of the house**: its tools, the roles of
+ * the house and the tools of the clients of the bus. The editor that speaks ACP gets the
+ * same agent as the extension of the house — only the door is different.
+ *
+ * @param {object} opts
+ * @returns {Promise<number>}
+ * @ai.hint io
+ */
+async function commandAcp(opts) {
+    const cwd = opts.cwd ? path.resolve(opts.cwd) : process.cwd();
+    let config;
+    try {
+        config = await loadConfig({ configPath: opts.configPath, cwd });
+    } catch (error) {
+        console.error(error?.message ?? String(error));
+        return EXIT.failure;
+    }
+
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+
+    // Шина сервера: через неё идут вызовы инструментов и права. Клиент, который держит
+    // инструмент, исполняет его сам — так это было задумано с самого начала.
+    let agent = null;
+    const hub = createHub({
+        token: randomBytes(32).toString('hex'),
+        onStart: (run, frame) => (agent
+            ? agent.start(run, frame)
+            : Promise.reject(new Error('The agent of the server is not ready yet.'))),
+    });
+    agent = createServerAgent({
+        hub,
+        config,
+        root: cwd,
+        approve: config.server?.approve ?? 'ask',
+    });
+
+    const profile = createServerProfile({
+        config,
+        hub,
+        root: cwd,
+        approve: config.server?.approve ?? 'ask',
+        agent,
+    });
+
+    const house = createAcpHouse({ root: cwd });
+
+    // Сессия знает свой закон дома: состояние, историю и подпись контракта.
+    const sessions = createSessionStore({
+        root: cwd,
+        cwd,
+        state: async (session, { status }) => {
+            await house.writeState(session, { status });
+        },
+        history: async (session, entry) => {
+            await house.writeHistory(session, entry);
+        },
+        modes: async () => profile.modes(),
+        // Серверы MCP, которые назвал клиент, и те, что в конфигурации дома.
+        connect: async ({ servers, signal }) => {
+            const entries = Array.isArray(servers) ? servers : [];
+            const configured = Array.isArray(config.mcpServers) ? config.mcpServers : [];
+            const all = [...entries, ...configured];
+            const connected = await connectServers(all, { env: process.env });
+            const proxy = acpProxyFromConnections(connected.servers, { errors: connected.errors });
+            return { proxy, errors: connected.errors };
+        },
+    });
+
+    const server = createAcpServer({
+        profile,
+        config,
+        root: cwd,
+        sessions,
+        name: 'ai-serve',
+        version: pkg.version,
+    });
+
+    // Транспорт: сообщения протокола — в stdout, всё остальное — в stderr.
+    const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
+    server.setTransport(write);
+
+    const handle = startAcpStdio({ server, input: process.stdin, output: process.stdout });
+    // Клиент закрыл поток — сервер останавливается.
+    process.stdin.once('end', stop);
+
+    await new Promise((resolve) => {
+        if (controller.signal.aborted) resolve();
+        else controller.signal.addEventListener('abort', resolve, { once: true });
+    });
+
+    handle.close();
+    process.stdin.off('end', stop);
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+    return EXIT.ok;
+}
+
+/**
  * The `services` command: the external services and their state.
  *
  * The list has three kinds of rows: this server (the file `serve.json` of the home
@@ -899,6 +1013,9 @@ export async function main(argv = process.argv.slice(2), { renderer: given = nul
     }
     if (opts.command === 'mcp') {
         return await commandMcp(opts);
+    }
+    if (opts.command === 'acp') {
+        return await commandAcp(opts);
     }
     if (opts.command === 'agent') {
         return await commandAgent(opts, context);

@@ -78,6 +78,13 @@ export async function mainTui(argv = []) {
         return 0;
     }
 
+    // The ACP agent talks over stdio: the stdout of the process belongs to the protocol.
+    // So the command never goes through the graphical shell — neither the terminal-kit
+    // dashboard nor the worker: both of them write into the ordinary stdout.
+    if (String(parsed.command ?? '') === 'acp') {
+        return await runHeadless(args);
+    }
+
     const headless = Boolean(parsed.flags.json || parsed.flags.quiet || parsed.flags.headless)
         || !process.stdin.isTTY
         || !process.stdout.isTTY;
