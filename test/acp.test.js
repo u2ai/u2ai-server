@@ -38,6 +38,12 @@ import {
 import { acpPathInRoot, acpPathToRelative, acpRelativeToAbsolute } from '../src/acp/paths.js';
 import { acpTerminalLevel, createTerminalBridge } from '../src/acp/terminal.js';
 import { acpCallTool, acpToolCatalog, acpToolDefinition } from '../src/acp/tools.js';
+import {
+    acpMcpEntries,
+    acpMcpToolName,
+    acpProxyFromConnections,
+    acpSafeServerName,
+} from '../src/acp/proxy.js';
 
 /**
  * A profile of a system that answers a turn with a fixed answer.
@@ -1081,4 +1087,123 @@ test('a client that may read may not write', async () => {
     });
     assert.equal(answer.error.code, ACP_ERROR.methodNotFound);
     assert.equal(write.length, 0);
+});
+
+// --- the MCP servers of the client ----------------------------------------------------------------
+
+test('the name of a server is cut down to the safe letters', () => {
+    assert.equal(acpSafeServerName('my server'), 'my_server');
+    assert.equal(acpSafeServerName('webdev'), 'webdev');
+    assert.equal(acpSafeServerName(''), 'server1');
+    assert.equal(acpSafeServerName('a/b\\c'), 'a_b_c');
+});
+
+test('the name of a tool of a server carries the name of the server', () => {
+    assert.equal(acpMcpToolName('webdev', 'build'), 'webdev__build');
+});
+
+test('the servers of the client become the entries of the proxy', () => {
+    const entries = acpMcpEntries([
+        { name: 'files', command: 'node', args: ['server.js'], env: [{ name: 'K', value: 'V' }] },
+        { type: 'http', name: 'remote', url: 'https://example.com/mcp', headers: [{ name: 'A', value: 'B' }] },
+        { name: 'broken' },
+        'not an object',
+    ]);
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].command, 'node');
+    assert.deepEqual(entries[0].args, ['server.js']);
+    assert.deepEqual(entries[0].env, { K: 'V' });
+    assert.equal(entries[1].url, 'https://example.com/mcp');
+    assert.deepEqual(entries[1].headers, { A: 'B' });
+});
+
+test('the proxy holds the tools of the servers with the prefix of them', () => {
+    const proxy = acpProxyFromConnections([
+        { name: 'webdev', tools: [{ name: 'build', description: 'Build the site.' }] },
+        { name: 'files', tools: [{ name: 'build' }] },
+    ]);
+    assert.equal(proxy.tools.length, 2);
+    assert.equal(proxy.tools[0].name, 'webdev__build');
+    assert.equal(proxy.tools[1].name, 'files__build');
+    assert.equal(proxy.has('webdev__build'), true);
+    assert.equal(proxy.has('build'), false);
+});
+
+test('a server that did not come up is a warning, not a crash', () => {
+    const proxy = acpProxyFromConnections(
+        [{ name: 'broken', error: 'the program is not found' }],
+        { errors: [{ name: 'other', message: 'the server did not answer' }] },
+    );
+    assert.equal(proxy.tools.length, 0);
+    assert.equal(proxy.errors.length, 2);
+    assert.equal(proxy.has('anything'), false);
+});
+
+test('a tool of the proxy is called on the server that owns it', async () => {
+    const called = [];
+    const proxy = acpProxyFromConnections([
+        {
+            name: 'webdev',
+            tools: [{ name: 'build' }],
+            call: async (tool, args) => {
+                called.push([tool, args]);
+                return { content: [{ type: 'text', text: 'the site is built' }] };
+            },
+        },
+    ]);
+    const answer = await proxy.call('webdev__build', { route: 'all' });
+    assert.equal(answer.ok, true);
+    assert.equal(answer.text, 'the site is built');
+    assert.deepEqual(called, [['build', { route: 'all' }]]);
+});
+
+test('a tool of the proxy that failed is told as a failure', async () => {
+    const proxy = acpProxyFromConnections([
+        {
+            name: 'webdev',
+            tools: [{ name: 'build' }],
+            call: async () => ({ content: [{ type: 'text', text: 'the build failed' }], isError: true }),
+        },
+    ]);
+    const answer = await proxy.call('webdev__build');
+    assert.equal(answer.ok, false);
+    assert.equal(answer.error, 'the build failed');
+});
+
+test('the session opens the servers of the client and closes them with it', async () => {
+    let closed = false;
+    const store = createSessionStore({
+        cwd: path.resolve('/tmp/project'),
+        connect: async ({ servers }) => ({
+            proxy: {
+                tools: [{ name: 'webdev__build' }],
+                has: () => true,
+                call: async () => ({ ok: true, text: 'built' }),
+                close: async () => { closed = true; },
+            },
+            errors: [],
+            servers,
+        }),
+    });
+    const session = await store.create({
+        cwd: path.resolve('/tmp/project'),
+        mcpServers: [{ name: 'webdev', command: 'node', args: ['server.js'] }],
+    });
+    assert.equal(store.proxy(session.sessionId).tools[0].name, 'webdev__build');
+    await store.close(session.sessionId);
+    assert.equal(closed, true);
+});
+
+test('a session whose servers did not come up is still alive', async () => {
+    const store = createSessionStore({
+        cwd: path.resolve('/tmp/project'),
+        connect: async () => { throw new Error('the program is not found'); },
+    });
+    const session = await store.create({
+        cwd: path.resolve('/tmp/project'),
+        mcpServers: [{ name: 'broken', command: 'nowhere' }],
+    });
+    assert.ok(session);
+    assert.equal(session.proxyErrors.length, 1);
+    assert.match(session.proxyErrors[0].message, /not found/);
 });

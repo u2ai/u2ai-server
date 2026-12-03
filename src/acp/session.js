@@ -62,6 +62,7 @@ export function createSessionStore({
     cwd = null,
     state = null,
     modes = null,
+    connect = null,
     model = null,
     effort = null,
     id = acpSessionId,
@@ -111,6 +112,23 @@ export function createSessionStore({
         } catch { /* the state is a hint: a failure is never a crash */ }
     };
 
+    /**
+     * Close the proxy of the servers of a session.
+     *
+     * The servers of the client are processes: they die with the session.
+     *
+     * @param {object} session
+     * @returns {Promise<void>}
+     * @ai.hint io
+     */
+    const closeProxy = async (session) => {
+        if (!session?.proxy) return;
+        try {
+            await session.proxy.close?.();
+        } catch { /* the servers are gone */ }
+        session.proxy = null;
+    };
+
     return {
         /**
          * The list of the sessions: what `session/list` answers.
@@ -143,6 +161,10 @@ export function createSessionStore({
         /**
          * Open a session.
          *
+         * The MCP servers of the client are named here: the agent connects to them
+         * directly, so the tools of the editor reach the model without the editor
+         * knowing anything about the house.
+         *
          * @param {{ cwd?: string, mcpServers?: object[], systemPrompt?: object,
          *           clientCapabilities?: object }} request
          * @returns {Promise<object|null>}
@@ -166,8 +188,28 @@ export function createSessionStore({
                 clientCapabilities: isRecord(request.clientCapabilities) ? request.clientCapabilities : {},
                 controller: new AbortController(),
                 changes: [],
+                /** The proxy of the servers of the client: null, пока серверов нет. */
+                proxy: null,
+                /** Ошибки серверов: предупреждение, а не падение сессии. */
+                proxyErrors: [],
             };
             sessions.set(session.sessionId, session);
+            if (typeof connect === 'function' && session.mcpServers.length) {
+                try {
+                    const answer = await connect({
+                        servers: session.mcpServers,
+                        cwd: base,
+                        signal: session.controller.signal,
+                    });
+                    session.proxy = answer?.proxy ?? null;
+                    session.proxyErrors = Array.isArray(answer?.errors) ? answer.errors : [];
+                } catch (error) {
+                    // A server that does not come up is a warning: the session lives with
+                    // the tools it has.
+                    session.proxy = null;
+                    session.proxyErrors = [{ name: 'mcp', message: error?.message ?? String(error) }];
+                }
+            }
             return session;
         },
 
@@ -183,6 +225,7 @@ export function createSessionStore({
             if (!session) return;
             session.controller.abort();
             sessions.delete(session.sessionId);
+            await closeProxy(session);
             await writeState(session, 'removed');
         },
 
@@ -199,6 +242,7 @@ export function createSessionStore({
             session.controller.abort();
             session.status = 'closed';
             sessions.delete(session.sessionId);
+            await closeProxy(session);
             await writeState(session, 'closed');
         },
 
@@ -237,6 +281,18 @@ export function createSessionStore({
             session.updatedAt = new Date().toISOString();
             await writeState(session, 'running');
             return mode;
+        },
+
+        /**
+         * The proxy of the servers of a session: the инструменты снаружи.
+         *
+         * @param {string} sessionId
+         * @returns {object|null}
+         * @ai.hint pure
+         */
+        proxy(sessionId) {
+            const session = sessions.get(String(sessionId ?? ''));
+            return session?.proxy ?? null;
         },
 
         /**
