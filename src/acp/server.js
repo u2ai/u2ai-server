@@ -46,6 +46,7 @@ import {
 } from './protocol.js';
 import { createProfile } from './profile.js';
 import { runAcpTurn } from './turn.js';
+import { acpPermissionOutcome, acpPermissionRequest } from './permissions.js';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -211,6 +212,28 @@ export function createAcpServer({
         ACP_ERROR.unknownSession,
         `There is no session ${sessionId}.`,
     );
+
+    /**
+     * Ask the client for the rights of a tool.
+     *
+     * The question goes to the client as the method `session/request_permission`; the
+     * answer comes back as the response of it. The client chooses one of the options the
+     * agent named — and the agent owns what it remembers.
+     *
+     * @param {string} sessionId
+     * @param {{ toolCallId: string, name?: string, title?: string, category?: string,
+     *           rawInput?: unknown }} request
+     * @returns {Promise<{ allowed: boolean, remember: boolean, kind: string }>}
+     * @ai.hint io
+     */
+    const requestPermission = async (sessionId, request) => {
+        const payload = acpPermissionRequest(request);
+        const answer = await ask(ACP_METHODS.requestPermission, {
+            sessionId,
+            ...payload,
+        });
+        return acpPermissionOutcome(answer);
+    };
 
     /**
      * The answer of `initialize`.
@@ -410,6 +433,7 @@ export function createAcpServer({
             profile,
             ask,
             hasCapability,
+            requestPermission: (request) => requestPermission(session.sessionId, request),
             update: (update) => notify(session.sessionId, update),
         });
     };

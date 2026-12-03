@@ -589,6 +589,25 @@ src/tools/     cache.js context.js filesystem.js suggest.js terminal.js tools.js
 - [x] Проверка: `npm run check` — 167 файлов разобраны, `npm test` — 576 тестов, 575
       проходят, 1 пропущен (Windows: нет прав на файлы), 0 падений
 
+### step-4 — Права: `session/request_permission`
+
+- [x] `src/acp/permissions.js` — `acpPermissionRequest` (запрос: `toolCall` с id, именем,
+      `kind` и `rawInput`, плюс четыре опции `allow_once`/`allow_always`/`reject_once`/
+      `reject_always`), `acpPermissionOutcome` (разбор ответа клиента),
+      `createPermissionMemory` (память решений: по инструменту и категории, с TTL),
+      `acpRememberKey`
+- [x] `src/acp/permissions.js` — два правила протокола: **outcome, которого агент не знает,
+      не является разрешением**; помнящееся решение относится к инструменту и его
+      категории — «always» на `write_file` ничего не говорит о `run_command`
+- [x] `src/acp/server.js` — вопрос клиенту методом `session/request_permission`; ответ
+      клиента разбирается диспетчером и отдаётся профилю через `requestPermission`
+- [x] `src/acp/turn.js` — профиль получает `requestPermission` и `hasCapability`
+- [x] `test/acp.test.js` — 51 тест (+8): форма запроса и четыре опции, разбор ответа,
+      неизвестный outcome ≠ разрешение, память по ключу «инструмент + категория», TTL,
+      вопрос → ответ клиента, отказ клиента, ответ на неизвестный запрос
+- [x] Проверка: `npm run check` — 168 файлов разобраны, `npm test` — 584 теста, 583
+      проходят, 1 пропущен (Windows: нет прав на файлы), 0 падений
+
 ---
 
 ## 4. Правила работы

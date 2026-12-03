@@ -214,6 +214,12 @@ export { createAcpServer } from './acp/server.js';
 export { createProfile, isProfile, checkProfile, PROFILE_FIELDS } from './acp/profile.js';
 export { createSessionStore, acpSessionId, acpSessionState } from './acp/session.js';
 export { runAcpTurn, acpPromptText, acpMessageId } from './acp/turn.js';
+export {
+    acpPermissionRequest,
+    acpPermissionOutcome,
+    createPermissionMemory,
+    acpRememberKey,
+} from './acp/permissions.js';
 
 export {
     NOISY_DIRS,

@@ -124,6 +124,7 @@ export async function runAcpTurn({
     profile,
     ask,
     hasCapability,
+    requestPermission = null,
     update,
 } = {}) {
     const { text, parts } = acpPromptText(prompt);
@@ -229,6 +230,9 @@ export async function runAcpTurn({
             session,
             signal,
             tools: await profile.tools({ session }),
+            // The rights of a tool: the profile asks the client through them.
+            requestPermission: typeof requestPermission === 'function' ? requestPermission : null,
+            hasCapability: typeof hasCapability === 'function' ? hasCapability : () => false,
             onEvent: forward,
         });
         answer = typeof outcome?.text === 'string' ? outcome.text : '';

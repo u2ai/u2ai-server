@@ -28,6 +28,12 @@ import { createAcpServer } from '../src/acp/server.js';
 import { createProfile, isProfile, checkProfile } from '../src/acp/profile.js';
 import { createSessionStore, acpSessionId, acpSessionState } from '../src/acp/session.js';
 import { runAcpTurn, acpPromptText, acpMessageId } from '../src/acp/turn.js';
+import {
+    acpPermissionOutcome,
+    acpPermissionRequest,
+    acpRememberKey,
+    createPermissionMemory,
+} from '../src/acp/permissions.js';
 
 /**
  * A profile of a system that answers a turn with a fixed answer.
@@ -649,4 +655,134 @@ test('the cancellation of a session stops the work of it', async () => {
     });
     assert.equal(session.controller.signal.aborted, true);
     assert.equal(sent.length, 0);
+});
+
+// --- the rights -----------------------------------------------------------------------------------
+
+test('the request of the rights names the tool and offers four options', () => {
+    const request = acpPermissionRequest({
+        toolCallId: 'call_1',
+        name: 'write_file',
+        category: 'write',
+        rawInput: { path: 'a.js' },
+    });
+    assert.equal(request.toolCall.toolCallId, 'call_1');
+    assert.equal(request.toolCall.name, 'write_file');
+    assert.equal(request.toolCall.kind, 'edit');
+    assert.deepEqual(request.toolCall.rawInput, { path: 'a.js' });
+    assert.equal(request.options.length, 4);
+    assert.equal(request.options[0].kind, 'allow_once');
+    assert.equal(request.options[1].kind, 'allow_always');
+    assert.equal(request.options[2].kind, 'reject_once');
+    assert.equal(request.options[3].kind, 'reject_always');
+});
+
+test('the answer of the client is read as a decision', () => {
+    assert.deepEqual(
+        acpPermissionOutcome({ outcome: { outcome: 'selected', optionId: 'allow-once' } }),
+        { allowed: true, remember: false, kind: 'allow_once' },
+    );
+    assert.deepEqual(
+        acpPermissionOutcome({ outcome: { outcome: 'selected', optionId: 'allow-always' } }),
+        { allowed: true, remember: true, kind: 'allow_always' },
+    );
+    assert.equal(
+        acpPermissionOutcome({ outcome: { outcome: 'selected', optionId: 'reject-once' } }).allowed,
+        false,
+    );
+});
+
+test('an outcome the agent does not know is not an approval', () => {
+    assert.equal(acpPermissionOutcome({ outcome: { outcome: 'selected', optionId: 'weird' } }).allowed, false);
+    assert.equal(acpPermissionOutcome({ outcome: { outcome: 'unknown' } }).allowed, false);
+    assert.equal(acpPermissionOutcome(null).allowed, false);
+    assert.equal(acpPermissionOutcome({ outcome: { outcome: 'cancelled' } }).allowed, false);
+});
+
+test('the memory of the rights keeps the decision for the tool and its category', () => {
+    const memory = createPermissionMemory();
+    memory.set('write_file', 'write', true);
+    assert.deepEqual(memory.get('write_file', 'write'), { allowed: true });
+    assert.equal(memory.get('run_command', 'exec'), null);
+    assert.equal(acpRememberKey('write_file', 'write'), 'write_file::write');
+});
+
+test('the memory of the rights forgets what is old', () => {
+    let clock = 1000;
+    const memory = createPermissionMemory({ ttlMs: 100, now: () => clock });
+    memory.set('write_file', 'write', true);
+    clock += 200;
+    assert.equal(memory.get('write_file', 'write'), null);
+});
+
+test('the agent asks the client for the rights and the client answers', async () => {
+    const asked = [];
+    const { server, sent } = serverOf(profileOf({
+        ask: async ({ requestPermission, onEvent }) => {
+            const decision = await requestPermission({
+                toolCallId: 'call_9',
+                name: 'write_file',
+                category: 'write',
+            });
+            asked.push(decision);
+            return { text: 'done' };
+        },
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    // The client answers the question of the agent.
+    server.setTransport((message) => {
+        sent.push(message);
+        if (message.method === 'session/request_permission') {
+            server.resolve({
+                jsonrpc: '2.0',
+                id: message.id,
+                result: { outcome: { outcome: 'selected', optionId: 'allow-once' } },
+            });
+        }
+    });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    const question = sent.find((message) => message.method === 'session/request_permission');
+    assert.equal(question.params.sessionId, session.sessionId);
+    assert.equal(question.params.toolCall.toolCallId, 'call_9');
+    assert.equal(question.params.options.length, 4);
+    assert.deepEqual(asked, [{ allowed: true, remember: false, kind: 'allow_once' }]);
+});
+
+test('a refusal of the client is not an approval', async () => {
+    const asked = [];
+    const { server, sent } = serverOf(profileOf({
+        ask: async ({ requestPermission }) => {
+            const decision = await requestPermission({ toolCallId: 'c', name: 'write_file', category: 'write' });
+            asked.push(decision);
+            return { text: 'done' };
+        },
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    server.setTransport((message) => {
+        sent.push(message);
+        if (message.method === 'session/request_permission') {
+            server.resolve({
+                jsonrpc: '2.0',
+                id: message.id,
+                result: { outcome: { outcome: 'selected', optionId: 'reject-once' } },
+            });
+        }
+    });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    assert.equal(asked[0].allowed, false);
+});
+
+test('an answer of the client to an unknown request changes nothing', async () => {
+    const { server } = serverOf();
+    assert.equal(server.resolve({ jsonrpc: '2.0', id: 'nothing', result: {} }), false);
 });
