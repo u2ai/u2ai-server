@@ -26,7 +26,6 @@ import { connectServer } from '../src/client/proxy.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
-
 test('the MCP server of the client reaches the tools of the session', async () => {
     // The server of пакета — как его поднимает редактор: как дочерний процесс.
     const connection = await connectServer({
