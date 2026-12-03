@@ -342,8 +342,8 @@ export function createAcpServer({
 
         if (method === ACP_METHODS.sessionDelete) {
             const sessionId = String(params?.sessionId ?? '');
-            const known = await store.get?.(sessionId);
-            if (!known) return errorOf(id, ACP_ERROR.unknownSession, `There is no session ${sessionId}.`);
+            const known = await sessionOf(sessionId);
+            if (!known) return unknownSession(id, sessionId);
             await store.remove?.(sessionId);
             return resultOf(id, {});
         }
@@ -378,6 +378,15 @@ export function createAcpServer({
             const known = await sessionOf(sessionId);
             if (!known) return unknownSession(id, sessionId);
             const prompt = Array.isArray(params?.prompt) ? params.prompt : [];
+            // The заголовок сессии ставится по первому промпту: клиент показывает его в
+            // списке сессий, и пустой заголовок там ничего не говорит.
+            if (!known.title) {
+                const title = titleOf(prompt);
+                if (title) {
+                    known.title = title;
+                    notify(sessionId, { sessionUpdate: 'session_info_update', title });
+                }
+            }
             const answer = await runTurn({
                 session: known,
                 prompt,
@@ -442,6 +451,26 @@ export function createAcpServer({
         }
 
         return errorOf(id ?? null, ACP_ERROR.methodNotFound, `There is no method named ${method}.`);
+    };
+
+    /**
+     * The title of a session: the words of the first prompt.
+     *
+     * The title goes into the list of the sessions, so it must be short and it must be
+     * the words of the user — not ours.
+     *
+     * @param {object[]} prompt the blocks of the prompt
+     * @returns {string}
+     * @ai.hint pure
+     */
+    const titleOf = (prompt) => {
+        for (const block of Array.isArray(prompt) ? prompt : []) {
+            if (!isRecord(block)) continue;
+            if (block.type !== 'text') continue;
+            const text = String(block.text ?? '').trim().replace(/\s+/g, ' ');
+            if (text) return text.slice(0, 80);
+        }
+        return '';
     };
 
     /**

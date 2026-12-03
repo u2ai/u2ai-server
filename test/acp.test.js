@@ -1207,3 +1207,100 @@ test('a session whose servers did not come up is still alive', async () => {
     assert.equal(session.proxyErrors.length, 1);
     assert.match(session.proxyErrors[0].message, /not found/);
 });
+
+// --- the list of the sessions, the title and the deletion -----------------------------------------
+
+test('the title of a session comes from the first prompt of it', async () => {
+    const { server, sent } = serverOf();
+    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'fix the tests of the house' }] },
+    });
+    const info = sent.find((message) => message.params?.update?.sessionUpdate === 'session_info_update');
+    assert.ok(info);
+    assert.equal(info.params.update.title, 'fix the tests of the house');
+    assert.equal((await server.sessions.get(session.sessionId)).title, 'fix the tests of the house');
+});
+
+test('the title of a session is set once and not by every prompt', async () => {
+    const { server, sent } = serverOf();
+    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'the first task' }] },
+    });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'the second task' }] },
+    });
+    const infos = sent.filter((message) => message.params?.update?.sessionUpdate === 'session_info_update');
+    assert.equal(infos.length, 1);
+    assert.equal((await server.sessions.get(session.sessionId)).title, 'the first task');
+});
+
+test('the title of a session is short', async () => {
+    const { server } = serverOf();
+    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'x'.repeat(300) }] },
+    });
+    assert.equal((await server.sessions.get(session.sessionId)).title.length, 80);
+});
+
+test('the list of the sessions shows the title and the time of it', async () => {
+    const { server } = serverOf();
+    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'a task' }] },
+    });
+    const list = await server.handle({ jsonrpc: '2.0', id: 2, method: 'session/list' });
+    const row = list.result.sessions[0];
+    assert.equal(row.sessionId, session.sessionId);
+    assert.equal(row.title, 'a task');
+    assert.ok(row.updatedAt);
+    assert.equal(row.cwd, path.resolve('/tmp/project'));
+});
+
+test('a session that is deleted is gone and the client is told so', async () => {
+    const { server } = serverOf();
+    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/delete',
+        params: { sessionId: session.sessionId },
+    });
+    assert.deepEqual(answer.result, {});
+    assert.equal(await server.sessions.get(session.sessionId), null);
+    const again = await server.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/delete',
+        params: { sessionId: session.sessionId },
+    });
+    assert.equal(again.error.code, ACP_ERROR.unknownSession);
+});
+
+test('a session that is not loaded is refused with the code of the protocol', async () => {
+    const { server } = serverOf();
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/load',
+        params: { sessionId: 'sess_nothing' },
+    });
+    assert.equal(answer.error.code, ACP_ERROR.methodNotFound);
+});
