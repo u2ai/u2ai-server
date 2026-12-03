@@ -1,0 +1,20 @@
+{
+  "id": "ai-serve",
+  "name": "Universal-AI Server",
+  "version": "0.3.0",
+  "description": "The agent service of the Universal-AI family: a coding agent with the file system, the terminal and the workspace of the project, and with the tools of the editor when the editor gives them.",
+  "repository": "https://github.com/u2re-space/u2ai-server",
+  "license": "MIT",
+  "license_url": "https://github.com/u2re-space/u2ai-server/blob/main/LICENSE",
+  "authors": [
+    "u2re-space"
+  ],
+  "distribution": {
+    "npx": {
+      "package": "@u2ai/server",
+      "args": [
+        "acp"
+      ]
+    }
+  }
+}

@@ -21,6 +21,7 @@ ai-serve --help
 | The bus (`src/server/u2ai.js`) | A WebSocket server on `127.0.0.1`: the frames of the protocol `ai-serve`, the runs, the approvals, the questions, the tools held by a client. |
 | The HTTP part (`src/server/http.js`) | The routes `/health`, `/v1/tools`, `/v1/serves`, `/v1/complete`, `/v1/structure` on the same port and with the same token. |
 | The MCP server (`src/server/mcp.js`) | JSON-RPC 2.0 without an SDK: `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`. Stdio or HTTP. |
+| The ACP agent (`src/acp/*`) | The Agent Client Protocol: `initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/request_permission`, `session/list`, `session/close`. Stdio, for any editor. |
 | The stdio transports (`src/server/stdio.js`, `src/client/stdio.js`) | The line of JSON that goes in and the line of JSON that comes out: the server of the package and the child process of an outside server. |
 | The tools (`src/tools/*`) | The catalog of the agent: the filesystem, the terminal, the map of the workspace, the suggestions, the eye (the screenshot of the page), the hand-over to a sub-agent. |
 | The roles (`src/roles/*`) | The loop of the agent: the analyzer, the director, the executor, the tooler, the suggester. |
@@ -37,6 +38,7 @@ ai-serve --help
 |---|---|
 | `ai-serve serve [--port n]` | Run the bus, the HTTP part and the MCP endpoint. Writes `~/.ai-serve/serve.json`. |
 | `ai-serve mcp [--stdio\|--http] [--port n]` | Run the MCP server only: stdio by default, HTTP with `--http`. |
+| `ai-serve acp` | Run the Agent Client Protocol agent: stdio, for an editor. |
 | `ai-serve tools [--json]` | The list of the tools of the package: the name, the category, the risk, the description. |
 | `ai-serve skills [--json]` | The list of the installed Agent Skills of the project and the user. |
 | `ai-serve agent "<task>" [--cwd dir] [--role name]` | A one-off task as an AI agent. Without a role the agent analyzes, plans and does the work. |
@@ -508,6 +510,106 @@ client published, not with the name of the list.
 
 The same list is in the route `/v1/tools` of the HTTP part: the tools of the clients are
 there with the category `client`.
+
+---
+
+## The Agent Client Protocol
+
+The Agent Client Protocol is the protocol between an **editor** and an **agent**. The
+editor starts the agent as a child process and talks to it over JSON-RPC on stdin and
+stdout — one JSON message per line.
+
+The house already spoke this way to its own extension. The protocol gives it a **standard
+name and a standard door**, so every editor that knows ACP — Zed, Neovim, Helix,
+JetBrains, OpenCode — works with the agent of the house without knowing anything about
+it.
+
+```bash
+ai-serve acp
+```
+
+The command writes **nothing but the protocol** to stdout. The log of the service goes to
+stderr, and the closing of stdin stops the agent.
+
+### What the editor gets
+
+| | |
+|---|---|
+| The tools of the server | the file system, the terminal, the map of the workspace, the skills, the sub-agent |
+| The tools of the editor | the editor's own file system and terminal, when it gives them (`fs.readTextFile`, `fs.writeTextFile`, `terminal`) |
+| The tools of the outside | the MCP servers of the user, which the editor names in `session/new` — the agent connects to them itself |
+| The tools of the bus | the tools of the clients of `ai-serve` (`vscode__read_file` and the like) |
+
+### The rules of the house inside the protocol
+
+- **The paths.** The protocol speaks in absolute paths, the tools of the house speak in
+  paths relative to the root of the session. The absolute path of the client becomes a
+  relative path of the root, **or an error**: a path outside the root is refused, and the
+  root is checked by its parts, so `/project-two` is not inside `/project`.
+- **The terminal.** Three levels, because the clients differ: `native` — the client gave
+  its terminal and the command runs in the client; `held` — the client holds the tool and
+  runs it itself; `local` — the command runs in the server, inside the sandbox.
+- **The rights.** The agent asks the client with `session/request_permission` and the
+  client answers with one of four options: allow once, allow always, reject once, reject
+  always. The decision belongs to the agent: it owns the scope of a remembered decision.
+- **The secrets.** The `env` and the `headers` of an MCP server of the client never go into
+  an update, an error, a log or the name of a tool.
+
+### The modes of the session
+
+The mode says how the agent works with the tools it has. The roles of the house become
+the modes of the protocol:
+
+| Mode | What it does |
+|---|---|
+| `ask` | reads and answers; nothing is changed |
+| `plan` | writes the plan of the work and shows it as the plan of the protocol |
+| `code` | does the work with the tools of the catalog |
+| `auto` | analyzes, plans and does the work |
+
+### What is not there, and why
+
+| Not declared | Why |
+|---|---|
+| `loadSession` | the history of the dialogue is not stored yet. The state and the history of a session live in the house of the project, but the replay is not implemented — better to promise nothing than to promise and break |
+| `audio` | the house works with pictures and text |
+| `sse` for MCP | the transport of MCP over SSE is deprecated by MCP itself |
+| `authMethods` | the keys of the house are in `~/.ai-serve/config.json`; the protocol asks for a flow of its own, and the house has none |
+
+### The law of the project
+
+A session of the protocol is a run in the sense of the house: it has an id, it works over
+a project and it changes files. So it lives under the same law, by the same functions:
+
+- the state of the session — `.ai/tmp/<session-id>/session.json`;
+- the history of the dialogue — `.ai/tmp/<session-id>/history.jsonl`, one line per exchange;
+- the files it changed — the section `server` of `.ai/manifest.json`, signed by the same
+  `signRun` that signs the runs of the bus.
+
+### The agent of another system
+
+The protocol of the house is one file set, and the difference between two agents of the
+house is a **profile**: the name of the system, the catalogue of its tools, the executor of
+a call and the answer of a turn.
+
+```js
+import { createAcpServer, createProfile, createSessionStore, startAcpStdio } from '@u2ai/server/acp';
+
+const profile = createProfile({
+    name: 'my-system',
+    title: 'My system',
+    tools: async () => [{ name: 'do_it', description: 'Do the thing.', parameters: { type: 'object', properties: {} } }],
+    call: async (call) => ({ ok: true, output: 'done', summary: 'done', changes: [] }),
+    ask: async () => ({ text: 'the answer' }),
+});
+
+const server = createAcpServer({ profile, sessions: createSessionStore() });
+server.setTransport((message) => process.stdout.write(`${JSON.stringify(message)}\n`));
+startAcpStdio({ server });
+```
+
+The same protocol serves `ai-webdev acp` and `ai-image acp`: their profiles carry their
+own tools.
 
 ---
 
