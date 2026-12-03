@@ -191,6 +191,28 @@ export {
 } from './server/mcp.js';
 export { startStdioServer } from './server/stdio.js';
 
+// --- the Agent Client Protocol -----------------------------------------------------------------
+export {
+    ACP_PROTOCOL_VERSION,
+    ACP_SUPPORTED_VERSIONS,
+    ACP_ERROR,
+    ACP_METHODS,
+    ACP_SESSION_UPDATES,
+    ACP_TOOL_KINDS,
+    ACP_STOP_REASONS,
+    ACP_PERMISSION_KINDS,
+    ACP_MODE_KINDS,
+    acpKindOf,
+    acpStopReasonOf,
+    acpPermissionKind,
+    acpText,
+    acpContentBlock,
+    acpToolCallContent,
+} from './acp/protocol.js';
+export { startAcpStdio } from './acp/stdio.js';
+export { createAcpServer } from './acp/server.js';
+export { createProfile, isProfile, checkProfile, PROFILE_FIELDS } from './acp/profile.js';
+
 export {
     NOISY_DIRS,
     isProtectedFileName,

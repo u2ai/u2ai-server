@@ -503,6 +503,49 @@ src/tools/     cache.js context.js filesystem.js suggest.js terminal.js tools.js
 
 ---
 
+## 3a. ACP (Agent Client Protocol) — агент для чужих редакторов
+
+> План всего дела: `C:\Projects\Universal-AI\.koda\plans\acp-for-u2ai-server.md`.
+> Решение пользователя (2026-12-03): ACP нужен трём системам дома — серверу, webdev и
+> images. Значит протокол **один**, а различие систем живёт в **профиле**.
+>
+> **Вендоринг побайтово** — как остальные общие модули дома (`shared/protocol.js`,
+> `shared/worker.js`, `shared/house.js` совпадают по хешам между пакетами). Эталон —
+> здесь; копии — в `u2ai-webdev/src/acp/` и `u2ai-images/src/acp/`.
+>
+> Вендорится: `protocol.js`, `stdio.js`, `server.js`, `profile.js`, `session.js`,
+> `turn.js`, `paths.js`, `terminal.js`, `permissions.js`, `tools.js`, `proxy.js`.
+> **Не** вендорится: профили систем (`profile-server.js`, `profile-webdev.js`,
+> `profile-images.js`).
+
+### step-1 — Эталон протокола
+
+- [x] `src/acp/protocol.js` — константы и чистые функции: `ACP_PROTOCOL_VERSION = 1`,
+      `ACP_SUPPORTED_VERSIONS`, `ACP_ERROR` (коды JSON-RPC + `-32002` неизвестная сессия +
+      `-32800` отмена), `ACP_METHODS`, `ACP_SESSION_UPDATES`, `ACP_TOOL_KINDS`,
+      `ACP_STOP_REASONS`, `ACP_PERMISSION_KINDS`, `ACP_MODE_KINDS`, `acpKindOf`
+      (`read`→`read`, `write`→`edit`, `exec`→`execute`), `acpStopReasonOf`,
+      `acpPermissionKind`, `acpText`, `acpContentBlock`, `acpToolCallContent`
+- [x] `src/acp/stdio.js` — транспорт: одна строка JSON на сообщение; битая строка →
+      `-32700`, сервер живёт; уведомление → без ответа; в stdout пишется **только** ACP
+- [x] `src/acp/server.js` — диспетчер JSON-RPC: `initialize` (версия, capabilities,
+      `agentInfo` из профиля, `authMethods: []`), `ping`, `session/new`, `session/list`,
+      `session/delete`, `session/close`, `session/cancel`; ответ клиента на запрос агента
+      (`session/request_permission`, `fs/*`, `terminal/*`) разбирается диспетчером
+- [x] `src/acp/profile.js` — контракт профиля: `createProfile`, `isProfile`,
+      `checkProfile`, `PROFILE_FIELDS`. Профиль — это имя системы, каталог её
+      инструментов, исполнитель вызова и ответ хода. Всё остальное — общее
+- [x] `src/index.js` — публичные экспорты адаптера
+- [x] `test/acp.test.js` — 19 тестов: версия, kind/stopReason/permissionKind, блоки
+      контента, контракт профиля, `initialize` со всеми capability, клиент со второй
+      версией → ответ 1, capabilities клиента, неизвестный метод → `-32601`,
+      уведомление без ответа, сессия открывается и перечисляется, неизвестная сессия →
+      `-32002`, транспорт (три теста)
+- [x] Проверка: `npm run check` — 165 файлов разобраны, `npm test` — 552 теста, 551
+      проходят, 1 пропущен (Windows: нет прав на файлы), 0 падений
+
+---
+
 ## 4. Правила работы
 
 1. Каждый шаг — отдельный коммит с сообщением `step-N: <что сделано>`; в этом же коммите
