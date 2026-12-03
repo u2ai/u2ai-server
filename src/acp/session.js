@@ -61,6 +61,7 @@ export function createSessionStore({
     root = process.cwd(),
     cwd = null,
     state = null,
+    history = null,
     modes = null,
     connect = null,
     model = null,
@@ -110,6 +111,21 @@ export function createSessionStore({
         try {
             await state(session, { status });
         } catch { /* the state is a hint: a failure is never a crash */ }
+    };
+
+    /**
+     * The exchange of the dialogue, written into the history of the сессии.
+     *
+     * @param {object} session
+     * @param {object} entry the exchange
+     * @returns {Promise<void>}
+     * @ai.hint io
+     */
+    const writeHistory = async (session, entry) => {
+        if (typeof history !== 'function') return;
+        try {
+            await history(session, entry);
+        } catch { /* the history is a hint: a failure is never a crash */ }
     };
 
     /**
@@ -305,6 +321,18 @@ export function createSessionStore({
          */
         async writeState(session, status) {
             await writeState(session, status);
+        },
+
+        /**
+         * Write one exchange of the dialogue into the history of a session.
+         *
+         * @param {object} session
+         * @param {object} entry the exchange
+         * @returns {Promise<void>}
+         * @ai.hint io
+         */
+        async writeHistory(session, entry) {
+            await writeHistory(session, entry);
         },
 
         /**

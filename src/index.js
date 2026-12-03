@@ -229,6 +229,13 @@ export {
     acpProxyFromConnections,
     acpSafeServerName,
 } from './acp/proxy.js';
+export {
+    ACP_SESSION_STATE_FILE,
+    ACP_HISTORY_FILE,
+    acpSessionStateFile,
+    acpHistoryFile,
+    createAcpHouse,
+} from './acp/house.js';
 
 export {
     NOISY_DIRS,

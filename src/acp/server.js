@@ -521,6 +521,7 @@ export function createAcpServer({
             ask,
             hasCapability,
             requestPermission: (request) => requestPermission(session.sessionId, request),
+            history: (entrySession, entry) => store.writeHistory?.(entrySession ?? session, entry),
             update: (update) => notify(session.sessionId, update),
         });
     };

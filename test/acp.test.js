@@ -44,6 +44,16 @@ import {
     acpProxyFromConnections,
     acpSafeServerName,
 } from '../src/acp/proxy.js';
+import {
+    ACP_HISTORY_FILE,
+    ACP_SESSION_STATE_FILE,
+    acpHistoryFile,
+    acpSessionStateFile,
+    createAcpHouse,
+} from '../src/acp/house.js';
+import { readFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
 
 /**
  * A profile of a system that answers a turn with a fixed answer.
@@ -1303,4 +1313,115 @@ test('a session that is not loaded is refused with the code of the protocol', as
         params: { sessionId: 'sess_nothing' },
     });
     assert.equal(answer.error.code, ACP_ERROR.methodNotFound);
+});
+
+// --- the law of the project -----------------------------------------------------------------------
+
+/**
+ * A fresh project directory for one test.
+ * @returns {Promise<string>}
+ */
+async function tempProject() {
+    return await mkdtemp(path.join(os.tmpdir(), 'ai-serve-acp-'));
+}
+
+test('the state of a session lives in the house of the project', async () => {
+    const project = await tempProject();
+    try {
+        const house = createAcpHouse({ root: project });
+        const file = await house.writeState(
+            { sessionId: 'sess_abc', cwd: project, title: 'the task' },
+            { status: 'running' },
+        );
+        assert.ok(file.includes(path.join('.ai', 'tmp', 'sess_abc')));
+        assert.ok(file.endsWith(ACP_SESSION_STATE_FILE));
+        const state = JSON.parse(await readFile(file, 'utf8'));
+        assert.equal(state.sessionId, 'sess_abc');
+        assert.equal(state.title, 'the task');
+        assert.equal(state.status, 'running');
+    } finally {
+        await rm(project, { recursive: true, force: true });
+    }
+});
+
+test('the history of a session is one line per exchange', async () => {
+    const project = await tempProject();
+    try {
+        const house = createAcpHouse({ root: project });
+        const session = { sessionId: 'sess_abc', cwd: project };
+        await house.writeHistory(session, { role: 'user', content: 'the question' });
+        await house.writeHistory(session, { role: 'agent', content: 'the answer' });
+        const file = acpHistoryFile(project, 'sess_abc');
+        assert.ok(file.endsWith(ACP_HISTORY_FILE));
+        const lines = (await readFile(file, 'utf8')).trim().split('\n');
+        assert.equal(lines.length, 2);
+        assert.equal(JSON.parse(lines[0]).role, 'user');
+        assert.equal(JSON.parse(lines[1]).content, 'the answer');
+    } finally {
+        await rm(project, { recursive: true, force: true });
+    }
+});
+
+test('the files of a session are signed in the contract of the project', async () => {
+    const project = await tempProject();
+    try {
+        const house = createAcpHouse({ root: project });
+        const answer = await house.sign(
+            { sessionId: 'sess_abc', cwd: project, title: 'the task' },
+            { changes: [{ op: 'create', path: 'src/a.js' }], status: 'completed' },
+        );
+        assert.equal(answer.ok, true);
+        const manifest = JSON.parse(await readFile(path.join(project, '.ai', 'manifest.json'), 'utf8'));
+        assert.equal(manifest.manifestVersion, 1);
+        assert.deepEqual(manifest.systems.server.artifacts.changes, ['src/a.js']);
+        // The path in the contract is relative to the project and with forward slashes:
+        // the systems of the house read it on another machine.
+        assert.ok(!manifest.systems.server.artifacts.changes[0].includes('\\'));
+    } finally {
+        await rm(project, { recursive: true, force: true });
+    }
+});
+
+test('the path of the state of a session is inside the house', () => {
+    const file = acpSessionStateFile('/tmp/project', 'sess_abc');
+    assert.ok(file.includes(path.join('.ai', 'tmp')));
+    assert.ok(file.endsWith(ACP_SESSION_STATE_FILE));
+});
+
+test('the id of a session is cut down before it becomes a path', () => {
+    // The id of a session becomes a directory of the house: it must not be able to
+    // climb out of it. The dots go away too — a directory named `..` is a step of the
+    // path, and a step of the path is a way out of the house.
+    const file = acpSessionStateFile('/tmp/project', 'sess/../evil');
+    const relative = path.relative(path.resolve('/tmp/project'), file);
+    assert.ok(!relative.startsWith('..'));
+    const dir = path.basename(path.dirname(file));
+    assert.ok(!dir.includes('..'));
+    assert.equal(dir, 'sess-evil');
+});
+
+test('the turn writes the exchange into the history of the session', async () => {
+    const written = [];
+    const store = createSessionStore({
+        cwd: path.resolve('/tmp/project'),
+        history: async (session, entry) => { written.push(entry); },
+    });
+    const server = createAcpServer({
+        profile: profileOf({ ask: async () => ({ text: 'the answer' }) }),
+        sessions: store,
+        turn: runAcpTurn,
+    });
+    const session = await store.create({ cwd: path.resolve('/tmp/project') });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'the question' }] },
+    });
+    assert.equal(written.length, 2);
+    assert.equal(written[0].role, 'user');
+    assert.equal(written[0].content, 'the question');
+    assert.equal(written[1].role, 'agent');
+    assert.equal(written[1].content, 'the answer');
+    assert.equal(written[1].stopReason, 'end_turn');
 });

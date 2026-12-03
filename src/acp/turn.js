@@ -126,6 +126,7 @@ export async function runAcpTurn({
     hasCapability,
     requestPermission = null,
     update,
+    history = null,
 } = {}) {
     const { text, parts } = acpPromptText(prompt);
     const messageId = acpMessageId('msg_agent');
@@ -261,6 +262,15 @@ export async function runAcpTurn({
 
     if (signal?.aborted) stopReason = 'cancelled';
     if (refusal && stopReason === 'end_turn') stopReason = 'refusal';
+
+    // The exchange goes into the history of the session: one line per exchange, so that
+    // `session/load` may replay it later without a change of the format.
+    if (typeof history === 'function') {
+        try {
+            await history(session, { role: 'user', content: text, parts });
+            await history(session, { role: 'agent', content: answer, stopReason });
+        } catch { /* the history is a hint: a failure is never a crash */ }
+    }
 
     // The whole answer goes as the last piece of the message: the client shows the stream
     // and keeps the whole text. But when the work already streamed it, the text came
