@@ -163,6 +163,12 @@ export function createServerAgent({
 
     /**
      * Forward the events of the model to the bus.
+     *
+     * The bus shows the life of the run: the text of the answer, the thinking of the
+     * model, and the tools it asks for. A tool call is a part of that life: the editor
+     * must see that the model asked for a tool and what it asked for — so the call and
+     * its arguments go to the bus too.
+     *
      * @param {object} run
      * @param {object} event
      * @returns {void}
@@ -176,6 +182,25 @@ export function createServerAgent({
         }
         if (type === 'reasoning.delta') {
             publish(run.id, { type: 'reasoning.delta', text: String(event.text ?? '') });
+            return;
+        }
+        if (type === 'tool.call.start') {
+            publish(run.id, {
+                type: 'tool.call.start',
+                name: event.name ?? null,
+                callId: event.callId ?? null,
+                itemId: event.itemId ?? null,
+            });
+            return;
+        }
+        if (type === 'tool.args.done') {
+            publish(run.id, {
+                type: 'tool.args.done',
+                name: event.name ?? null,
+                callId: event.callId ?? null,
+                itemId: event.itemId ?? null,
+                arguments: event.arguments ?? null,
+            });
         }
     };
 

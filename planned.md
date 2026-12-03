@@ -563,6 +563,32 @@ src/tools/     cache.js context.js filesystem.js suggest.js terminal.js tools.js
 - [x] Проверка: `npm run check` — 166 файлов разобраны, `npm test` — 562 теста, 561
       проходят, 1 пропущен (Windows: нет прав на файлы), 0 падений
 
+### step-3 — Ход: промпт, обновления, отмена
+
+- [x] `src/acp/turn.js` — ход: `runAcpTurn`, `acpPromptText`, `acpMessageId`. События работы
+      профиля → уведомления протокола: `text.delta`→`agent_message_chunk`,
+      `reasoning.delta`→`agent_thought_chunk`, `tool.call.start`→`tool_call`,
+      `tool.call.done`→`tool_call_update`, `warning`→`agent_message_chunk`,
+      `error`→`agent_message_chunk`
+- [x] `src/acp/turn.js` — три правила протокола: отмена кончается словом `cancelled`, а не
+      ошибкой JSON-RPC; `notice`/`compaction_update`/обновления субагента не летят клиенту без
+      соответствующей capability; `messageId` один на сообщение. Поток и полный ответ не
+      дублируются: если текст уже streamed — целиком не шлётся
+- [x] `src/acp/server.js` — `session/prompt` отвечает `{ stopReason }`; отмена сессии через
+      `session/cancel`
+- [x] **Правка ядра №1:** `src/server/agent.js` — `forward()` **терял** `tool.call.start` и
+      `tool.args.done`: редактор не видел бы начала вызова инструмента. Теперь события
+      вызова и его аргументы идут в шину
+- [x] **Правка ядра №2:** `src/cli.js` — `onEvent: (run, event) => renderer?.event?.(event)`
+      не совпадал с вызовом `onEvent?.({id: runId, ...event})`: рендерер получал обёртку и
+      печатал `[text.delta]` без текста. Теперь `onEvent: (event) => renderer?.event?.(event)`
+- [x] `test/acp.test.js` — 43 теста (+14): текст промпта и не-текстовые блоки, уникальность
+      id сообщения, стрим без повтора, полный ответ без стрима, мысль как `thought`, вызов
+      инструмента (pending → completed), упавший вызов, предупреждение, отмена → `cancelled`
+      без ошибки, отказ → `refusal`, неизвестная сессия, `usage_update`, отмена сессии
+- [x] Проверка: `npm run check` — 167 файлов разобраны, `npm test` — 576 тестов, 575
+      проходят, 1 пропущен (Windows: нет прав на файлы), 0 падений
+
 ---
 
 ## 4. Правила работы

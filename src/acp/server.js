@@ -45,6 +45,7 @@ import {
     acpToolCallContent,
 } from './protocol.js';
 import { createProfile } from './profile.js';
+import { runAcpTurn } from './turn.js';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -401,10 +402,8 @@ export function createAcpServer({
      * @ai.hint io
      */
     const runTurn = async ({ session, prompt, signal }) => {
-        if (typeof turn !== 'function') {
-            throw new Error('The server of the protocol has no way to run a turn.');
-        }
-        return await turn({
+        const runner = typeof turn === 'function' ? turn : runAcpTurn;
+        return await runner({
             session,
             prompt,
             signal,

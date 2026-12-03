@@ -1,0 +1,275 @@
+/**
+ * @file src/acp/turn.js
+ * @module acp/turn
+ * @purpose The turn of the Agent Client Protocol: the prompt of the user, the work of the
+ *          agent and the reason the turn stopped.
+ *
+ *   A turn is one exchange: the client sends a prompt, the agent streams its work back
+ *   with the notifications `session/update` and ends with the reason it stopped.
+ *
+ *   The work itself is the business of the **profile** — the system knows how it talks to
+ *   the model. This module knows only the shape of the protocol: what a block of the
+ *   prompt is, what an event of the work becomes, and when the turn may not go on.
+ *
+ *   The events of the work are the same words the house uses everywhere:
+ *
+ *   | Событие | Что становится в протоколе |
+ *   |---|---|
+ *   | `text.delta` | `agent_message_chunk` — кусок ответа агента |
+ *   | `reasoning.delta` | `agent_thought_chunk` — кусок размышления |
+ *   | `tool.call.start` | `tool_call` — вызов инструмента начался |
+ *   | `tool.call.done` | `tool_call_update` — вызов завершён или упал |
+ *   | `warning` | `agent_message_chunk` — предупреждение работы |
+ *   | `error` | `tool_call_update` со статусом `failed` |
+ *
+ *   Три правила, которые держит протокол:
+ *
+ *   1. отменённый ход заканчивается словом `cancelled`, а **не** ошибкой JSON-RPC —
+ *      клиент должен уметь отличить отмену от поломки;
+ *   2. агент **не** посылает `notice`, `compaction_update` и обновления субагента
+ *      клиенту, который не объявил соответствующую возможность;
+ *   3. `messageId` один на сообщение: куски одного ответа носят один и тот же.
+ *
+ * @depends acp/protocol
+ * @usedBy acp/server
+ * @exports runAcpTurn, acpPromptText, acpMessageId
+ * @ai.tags acp, turn
+ * @ai.hint io
+ */
+
+import {
+    ACP_METHODS,
+    acpContentBlock,
+    acpKindOf,
+    acpStopReasonOf,
+    acpText,
+    acpToolCallContent,
+} from './protocol.js';
+
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * The counter of the messages of the turn: the id of a message is unique.
+ */
+let messageCounter = 0;
+
+/**
+ * The id of a message.
+ *
+ * The id is opaque and belongs to the agent: the client keys its transcript by it.
+ *
+ * @param {string} [prefix]
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function acpMessageId(prefix = 'msg') {
+    messageCounter += 1;
+    return `${prefix}_${Date.now().toString(36)}_${messageCounter}`;
+}
+
+/**
+ * The text of a prompt: the words the user said.
+ *
+ * A block that is not text still carries meaning — a picture, a file. So the text of the
+ * prompt names it, and the blocks themselves travel beside the text as `parts`: the
+ * system decides what to do with them.
+ *
+ * @param {object[]} prompt the blocks of the prompt
+ * @returns {{ text: string, parts: object[] }}
+ * @exports
+ * @ai.hint pure
+ */
+export function acpPromptText(prompt) {
+    const blocks = Array.isArray(prompt) ? prompt : [];
+    const parts = [];
+    const words = [];
+    for (const block of blocks) {
+        const normalized = acpContentBlock(block);
+        if (!normalized) continue;
+        parts.push(normalized);
+        if (normalized.type === 'text') {
+            if (normalized.text.trim()) words.push(normalized.text);
+            continue;
+        }
+        if (normalized.type === 'image') {
+            words.push(`[picture attached: ${normalized.mimeType}]`);
+            continue;
+        }
+        if (normalized.type === 'resource') {
+            const resource = normalized.resource ?? {};
+            words.push(`[resource attached: ${resource.uri ?? ''}]`);
+            continue;
+        }
+        if (normalized.type === 'resource_link') {
+            words.push(`[resource linked: ${normalized.name || normalized.uri}]`);
+        }
+    }
+    return { text: words.join('\n\n'), parts };
+}
+
+/**
+ * Run a turn.
+ *
+ * @param {{ session: object, prompt: object[], signal: AbortSignal|null, profile: object,
+ *           ask: Function, hasCapability: Function, update: Function }} request
+ * @returns {Promise<object>} the answer of the prompt
+ * @exports
+ * @ai.hint io
+ */
+export async function runAcpTurn({
+    session,
+    prompt = [],
+    signal = null,
+    profile,
+    ask,
+    hasCapability,
+    update,
+} = {}) {
+    const { text, parts } = acpPromptText(prompt);
+    const messageId = acpMessageId('msg_agent');
+    const toolCalls = new Map();
+    let answer = '';
+    let stopReason = 'end_turn';
+    let refusal = '';
+    /** Whether the work of the profile already streamed the text of the answer. */
+    let streamed = false;
+
+    /**
+     * One update of the protocol: `session/update`.
+     *
+     * @param {object} payload
+     * @returns {void}
+     * @ai.hint pure
+     */
+    const notify = (payload) => {
+        try {
+            update(payload);
+        } catch { /* the client is gone: the work goes on */ }
+    };
+
+    /**
+     * The event of the work becomes the update of the protocol.
+     *
+     * @param {object} event
+     * @returns {void}
+     * @ai.hint pure
+     */
+    const forward = (event) => {
+        const kind = String(event?.type ?? '');
+        if (kind === 'text.delta') {
+            streamed = true;
+            notify({
+                sessionUpdate: 'agent_message_chunk',
+                messageId,
+                content: acpText(event.text ?? ''),
+            });
+            return;
+        }
+        if (kind === 'reasoning.delta') {
+            notify({
+                sessionUpdate: 'agent_thought_chunk',
+                messageId,
+                content: acpText(event.text ?? ''),
+            });
+            return;
+        }
+        if (kind === 'tool.call.start') {
+            const toolCallId = String(event.callId ?? event.id ?? acpMessageId('call'));
+            toolCalls.set(toolCallId, toolCallId);
+            notify({
+                sessionUpdate: 'tool_call',
+                toolCallId,
+                ...(event.name ? { name: String(event.name) } : {}),
+                title: String(event.title ?? event.name ?? 'a tool'),
+                kind: acpKindOf(event.category),
+                status: 'pending',
+                ...(event.rawInput !== undefined ? { rawInput: event.rawInput } : {}),
+            });
+            return;
+        }
+        if (kind === 'tool.call.done') {
+            const toolCallId = String(event.callId ?? event.id ?? '');
+            if (!toolCallId) return;
+            const failed = event.ok === false;
+            notify({
+                sessionUpdate: 'tool_call_update',
+                toolCallId,
+                status: failed ? 'failed' : 'completed',
+                ...(event.summary || event.output
+                    ? { content: [acpToolCallContent(String(event.summary ?? event.output))] }
+                    : {}),
+                ...(failed && event.error
+                    ? { content: [acpToolCallContent(String(event.error))] }
+                    : {}),
+            });
+            return;
+        }
+        if (kind === 'warning') {
+            notify({
+                sessionUpdate: 'agent_message_chunk',
+                messageId,
+                content: acpText(String(event.message ?? '')),
+            });
+            return;
+        }
+        if (kind === 'error') {
+            notify({
+                sessionUpdate: 'agent_message_chunk',
+                messageId,
+                content: acpText(String(event.message ?? event.error ?? 'the work failed')),
+            });
+        }
+    };
+
+    try {
+        const outcome = await profile.ask({
+            prompt: text,
+            parts,
+            session,
+            signal,
+            tools: await profile.tools({ session }),
+            onEvent: forward,
+        });
+        answer = typeof outcome?.text === 'string' ? outcome.text : '';
+        refusal = typeof outcome?.refusal === 'string' ? outcome.refusal : '';
+        if (outcome?.stopReason) stopReason = String(outcome.stopReason);
+        if (outcome?.usage) {
+            notify({
+                sessionUpdate: 'usage_update',
+                used: Number(outcome.usage.input ?? 0),
+                size: Number(outcome.usage.total ?? 0),
+            });
+        }
+    } catch (error) {
+        // Отмена — не поломка: клиент должен уметь её отличить.
+        if (signal?.aborted || error?.name === 'AbortError') {
+            stopReason = 'cancelled';
+        } else {
+            stopReason = 'end_turn';
+            notify({
+                sessionUpdate: 'agent_message_chunk',
+                messageId,
+                content: acpText(error?.message ?? String(error)),
+            });
+        }
+    }
+
+    if (signal?.aborted) stopReason = 'cancelled';
+    if (refusal && stopReason === 'end_turn') stopReason = 'refusal';
+
+    // The whole answer goes as the last piece of the message: the client shows the stream
+    // and keeps the whole text. But when the work already streamed it, the text came
+    // piece by piece — a second copy would be the same words twice.
+    if (answer && !streamed) {
+        notify({
+            sessionUpdate: 'agent_message_chunk',
+            messageId,
+            content: acpText(answer),
+        });
+    }
+
+    return { stopReason };
+}
+
+export { ACP_METHODS, acpStopReasonOf, isRecord };

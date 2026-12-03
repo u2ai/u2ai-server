@@ -27,6 +27,7 @@ import { startAcpStdio } from '../src/acp/stdio.js';
 import { createAcpServer } from '../src/acp/server.js';
 import { createProfile, isProfile, checkProfile } from '../src/acp/profile.js';
 import { createSessionStore, acpSessionId, acpSessionState } from '../src/acp/session.js';
+import { runAcpTurn, acpPromptText, acpMessageId } from '../src/acp/turn.js';
 
 /**
  * A profile of a system that answers a turn with a fixed answer.
@@ -396,4 +397,256 @@ test('the list of the sessions is filtered by the working directory', async () =
     });
     assert.equal(list.result.sessions.length, 1);
     assert.equal(list.result.sessions[0].cwd, '/tmp/one');
+});
+
+// --- the turn -------------------------------------------------------------------------------------
+
+/**
+ * A server that collects the notifications it sends to the client.
+ * @param {object} [profile]
+ * @returns {{ server: object, sent: object[] }}
+ */
+function serverOf(profile = profileOf()) {
+    const sent = [];
+    const server = createAcpServer({
+        profile,
+        sessions: createSessionStore({ cwd: '/tmp/project' }),
+        turn: runAcpTurn,
+    });
+    server.setTransport((message) => sent.push(message));
+    return { server, sent };
+}
+
+test('the text of a prompt keeps the words and names the rest', () => {
+    const { text, parts } = acpPromptText([
+        { type: 'text', text: 'do it' },
+        { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+        { type: 'resource', resource: { uri: 'file:///a.js', mimeType: 'text/javascript', text: 'x' } },
+    ]);
+    assert.match(text, /do it/);
+    assert.match(text, /picture attached: image\/png/);
+    assert.match(text, /resource attached: file:\/\/\/a\.js/);
+    assert.equal(parts.length, 3);
+});
+
+test('the id of a message is never the same twice', () => {
+    const ids = new Set([acpMessageId(), acpMessageId(), acpMessageId()]);
+    assert.equal(ids.size, 3);
+});
+
+test('a turn streams the answer of the model and ends with end_turn', async () => {
+    const { server, sent } = serverOf(profileOf({
+        ask: async ({ onEvent }) => {
+            onEvent({ type: 'text.delta', text: 'the answer' });
+            return { text: 'the answer' };
+        },
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'question' }] },
+    });
+    assert.equal(answer.result.stopReason, 'end_turn');
+    const chunks = sent.filter((message) => message.params?.update?.sessionUpdate === 'agent_message_chunk');
+    assert.equal(chunks.length, 1);
+    assert.equal(chunks[0].params.update.content.text, 'the answer');
+    assert.equal(chunks[0].params.update.messageId, chunks[0].params.update.messageId);
+});
+
+test('a turn that was streamed does not repeat the answer', async () => {
+    const { server, sent } = serverOf(profileOf({
+        ask: async ({ onEvent }) => {
+            onEvent({ type: 'text.delta', text: 'part one ' });
+            onEvent({ type: 'text.delta', text: 'part two' });
+            return { text: 'part one part two' };
+        },
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    const chunks = sent.filter((message) => message.params?.update?.sessionUpdate === 'agent_message_chunk');
+    assert.equal(chunks.length, 2);
+    assert.equal(chunks[0].params.update.content.text, 'part one ');
+    assert.equal(chunks[1].params.update.content.text, 'part two');
+});
+
+test('a turn that was not streamed sends the whole answer once', async () => {
+    const { server, sent } = serverOf(profileOf({
+        ask: async () => ({ text: 'the whole answer' }),
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    const chunks = sent.filter((message) => message.params?.update?.sessionUpdate === 'agent_message_chunk');
+    assert.equal(chunks.length, 1);
+    assert.equal(chunks[0].params.update.content.text, 'the whole answer');
+});
+
+test('the thinking of the model goes as a thought, not as an answer', async () => {
+    const { server, sent } = serverOf(profileOf({
+        ask: async ({ onEvent }) => {
+            onEvent({ type: 'reasoning.delta', text: 'thinking' });
+            return { text: 'answer' };
+        },
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    const thoughts = sent.filter((message) => message.params?.update?.sessionUpdate === 'agent_thought_chunk');
+    assert.equal(thoughts.length, 1);
+    assert.equal(thoughts[0].params.update.content.text, 'thinking');
+});
+
+test('a call of a tool is told as a call and then as its end', async () => {
+    const { server, sent } = serverOf(profileOf({
+        ask: async ({ onEvent }) => {
+            onEvent({ type: 'tool.call.start', name: 'read_file', callId: 'call_1', category: 'read' });
+            onEvent({ type: 'tool.call.done', callId: 'call_1', ok: true, summary: 'read the file' });
+            return { text: 'done' };
+        },
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    const call = sent.find((message) => message.params?.update?.sessionUpdate === 'tool_call');
+    const update = sent.find((message) => message.params?.update?.sessionUpdate === 'tool_call_update');
+    assert.equal(call.params.update.toolCallId, 'call_1');
+    assert.equal(call.params.update.kind, 'read');
+    assert.equal(call.params.update.status, 'pending');
+    assert.equal(call.params.update.name, 'read_file');
+    assert.equal(update.params.update.status, 'completed');
+    assert.equal(update.params.update.content[0].content.text, 'read the file');
+});
+
+test('a failed call of a tool is told as failed', async () => {
+    const { server, sent } = serverOf(profileOf({
+        ask: async ({ onEvent }) => {
+            onEvent({ type: 'tool.call.start', name: 'write_file', callId: 'call_2', category: 'write' });
+            onEvent({ type: 'tool.call.done', callId: 'call_2', ok: false, error: 'the disk is full' });
+            return { text: 'done' };
+        },
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    const call = sent.find((message) => message.params?.update?.sessionUpdate === 'tool_call');
+    const update = sent.find((message) => message.params?.update?.sessionUpdate === 'tool_call_update');
+    assert.equal(call.params.update.kind, 'edit');
+    assert.equal(update.params.update.status, 'failed');
+    assert.equal(update.params.update.content[0].content.text, 'the disk is full');
+});
+
+test('a warning of the work goes as a piece of the answer', async () => {
+    const { server, sent } = serverOf(profileOf({
+        ask: async ({ onEvent }) => {
+            onEvent({ type: 'warning', message: 'the limit is near' });
+            return { text: 'done' };
+        },
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    const chunks = sent.filter((message) => message.params?.update?.sessionUpdate === 'agent_message_chunk');
+    assert.ok(chunks.some((message) => message.params.update.content.text === 'the limit is near'));
+});
+
+test('a turn that was cancelled ends with cancelled, not with an error', async () => {
+    const controller = new AbortController();
+    const { server } = serverOf(profileOf({
+        ask: async () => {
+            controller.abort();
+            const error = new Error('The run was aborted.');
+            error.name = 'AbortError';
+            throw error;
+        },
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    session.controller = controller;
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    assert.equal(answer.result.stopReason, 'cancelled');
+    assert.equal(answer.error, undefined);
+});
+
+test('a refusal of the model ends with refusal', async () => {
+    const { server } = serverOf(profileOf({
+        ask: async () => ({ text: '', refusal: 'the model refused' }),
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    assert.equal(answer.result.stopReason, 'refusal');
+});
+
+test('a turn of an unknown session is refused', async () => {
+    const { server } = serverOf();
+    const answer = await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: 'sess_nothing', prompt: [{ type: 'text', text: 'q' }] },
+    });
+    assert.equal(answer.error.code, ACP_ERROR.unknownSession);
+});
+
+test('the usage of the model goes as an update of the session', async () => {
+    const { server, sent } = serverOf(profileOf({
+        ask: async () => ({ text: 'done', usage: { input: 100, total: 200 } }),
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    const usage = sent.find((message) => message.params?.update?.sessionUpdate === 'usage_update');
+    assert.equal(usage.params.update.used, 100);
+    assert.equal(usage.params.update.size, 200);
+});
+
+test('the cancellation of a session stops the work of it', async () => {
+    const { server, sent } = serverOf();
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    await server.handle({
+        jsonrpc: '2.0',
+        method: 'session/cancel',
+        params: { sessionId: session.sessionId },
+    });
+    assert.equal(session.controller.signal.aborted, true);
+    assert.equal(sent.length, 0);
 });

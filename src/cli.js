@@ -153,7 +153,11 @@ async function commandServe(opts, context = {}) {
         approve: config.server?.approve ?? 'ask',
         // The events of the runs are shown to the person at the terminal too: the service
         // is alive, and the reader sees what it is doing.
-        onEvent: (run, event) => renderer?.event?.(event),
+        //
+        // The agent calls the sink with **one** argument — the event itself, with the id
+        // of the run inside it. The old signature took two and the second one was always
+        // empty, so the terminal printed the kind of the event and nothing else.
+        onEvent: (event) => renderer?.event?.(event),
     });
 
     // The bridge of the completion. The client of the API is made on the first request,
