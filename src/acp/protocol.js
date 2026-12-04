@@ -401,6 +401,11 @@ function acpMimeOf(bytes, claimed) {
  * model sees. A picture stays a picture — it does not become a wall of base64 in the
  * text of the prompt.
  *
+ * The bridge is **idempotent**: a part that is already in the form of the model passes
+ * through as it is. Without that the bridge would be applied twice — the turn builds
+ * the parts of the model, and the profile bridges them again — and the second bridge
+ * would find no block of the protocol and drop the picture.
+ *
  * @param {object} block the block of the prompt
  * @returns {object|null} the part of the request, or null when the block carries nothing
  * @exports
@@ -409,6 +414,22 @@ function acpMimeOf(bytes, claimed) {
 export function acpInputPart(block) {
     if (!isRecord(block)) return null;
     const kind = String(block.type ?? 'text');
+    // The часть уже в форме модели: она идёт как есть.
+    if (kind === 'input_text' || kind === 'output_text') {
+        const text = String(block.text ?? '');
+        return text ? { type: kind, text } : null;
+    }
+    if (kind === 'input_image') {
+        const url = typeof block.image_url === 'string'
+            ? block.image_url
+            : (isRecord(block.image_url) ? String(block.image_url.url ?? '') : '');
+        return url ? { type: 'input_image', image_url: url } : null;
+    }
+    if (kind === 'input_file') {
+        const data = String(block.file_data ?? '');
+        if (!data) return null;
+        return { type: 'input_file', filename: String(block.filename ?? 'file'), file_data: data };
+    }
     if (kind === 'text') {
         const text = String(block.text ?? '');
         return text ? { type: 'input_text', text } : null;

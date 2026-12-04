@@ -537,6 +537,21 @@ test('the parts of the prompt keep their order and drop the empty ones', () => {
     assert.equal(parts[1].type, 'input_image');
 });
 
+test('the bridge applied twice keeps the picture', () => {
+    // The мост идемпотентен: часть, уже в форме модели, проходит как есть. Без этого
+    // второй мост не нашёл бы блока протокола и выбросил бы картинку.
+    const once = acpInputParts([{ type: 'image', mimeType: 'image/png', data: 'AAAA' }]);
+    const twice = acpInputParts(once);
+    assert.equal(twice.length, 1);
+    assert.equal(twice[0].type, 'input_image');
+    assert.match(twice[0].image_url, /^data:image\/png;base64,/);
+    // The текст — тоже.
+    const text = acpInputParts(acpInputParts([{ type: 'text', text: 'hi' }]));
+    assert.equal(text.length, 1);
+    assert.equal(text[0].type, 'input_text');
+    assert.equal(text[0].text, 'hi');
+});
+
 test('the id of a message is never the same twice', () => {
     const ids = new Set([acpMessageId(), acpMessageId(), acpMessageId()]);
     assert.equal(ids.size, 3);
