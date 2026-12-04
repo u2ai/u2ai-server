@@ -189,7 +189,7 @@ export const ACP_PERMISSION_KINDS = Object.freeze([
  * A mode is the way the agent works: the same tools, another behaviour. The house names
  * its modes after the roles it has.
  */
-export const ACP_MODE_KINDS = Object.freeze(['ask', 'plan', 'code', 'auto']);
+export const ACP_MODE_KINDS = Object.freeze(['ask', 'plan', 'code', 'auto', 'chat']);
 
 /**
  * The kind of a tool call by the category of the tool.

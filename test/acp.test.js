@@ -1759,7 +1759,8 @@ test('the profile of the server offers the modes of the house', async () => {
     const modes = await profile.modes();
     assert.equal(modes.length, SERVER_MODES.length);
     // The first mode of the list — рабочий: `ask` идёт после, а не первым.
-    assert.deepEqual(modes.map((mode) => mode.id), ['code', 'auto', 'ask', 'plan']);
+    // The `chat` — последний: это болтовня, а не работа.
+    assert.deepEqual(modes.map((mode) => mode.id), ['code', 'auto', 'ask', 'plan', 'chat']);
 });
 
 test('the catalogue of the profile holds the tools of the server', async () => {

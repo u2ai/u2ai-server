@@ -40,6 +40,7 @@ import { createProfile } from './profile.js';
  * | `plan` | роль `director`: план публикуется как `plan` протокола | только чтение | 12 |
  * | `code` | делает работу инструментами | все | 40 |
  * | `auto` | по умолчанию: анализ, план, работа | все | 40 |
+ * | `chat` | болтовня: ни одного инструмента | нет | 4 |
  *
  * The mode is not a label: it cuts the tools of the agent, it changes its instructions and
  * it sets the budget of the turns. A mode that only shows in the picker is a lie.
@@ -80,6 +81,15 @@ export const SERVER_MODES = Object.freeze([
         mode: 'plan',
         tools: 'read',
         maxTurns: 12,
+    }),
+    Object.freeze({
+        id: 'chat',
+        name: 'Chat',
+        description: 'Talk: no tools at all, just the conversation.',
+        mode: 'chat',
+        // The болтовня не трогает проект: у неё **нет инструментов**, даже читающих.
+        tools: 'none',
+        maxTurns: 4,
     }),
 ]);
 
@@ -123,6 +133,11 @@ const MODE_INSTRUCTIONS = Object.freeze({
         'When the work is done, answer with a short report of what you changed.',
         'Do not stop at the plan: the files must be on the disk before you answer.',
     ].join(' '),
+    chat: [
+        'You are the assistant of a code editor, and you are in a chat: keep the thread of the conversation.',
+        'You have no tools at all: you do not read the project and you do not change it. You talk.',
+        'Answer in the language of the question, and be exact.',
+    ].join(' '),
 });
 
 /**
@@ -163,6 +178,8 @@ export function createServerProfile({
      */
     const tools = async (request = {}) => {
         const current = serverMode(request.mode ?? mode) ?? serverMode('auto');
+        // The болтовня не трогает проект: у неё **нет инструментов**, даже читающих.
+        if (current.tools === 'none') return [];
         const own = TOOL_NAMES
             .filter((name) => toolAllowed(name, config))
             .filter((name) => (current.tools === 'read'
