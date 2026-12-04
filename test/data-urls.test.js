@@ -29,6 +29,12 @@ const PDF = `data:application/pdf;base64,${Buffer.from('%PDF-1.4\n1 0 obj\n<< /T
 /** A text as a data URL. */
 const TEXT = 'data:text/plain,%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82';
 
+/** A vector document as a data URL: SVG — это XML, а не картинка. */
+const SVG = `data:image/svg+xml;base64,${Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="blue"/></svg>',
+    'utf8',
+).toString('base64')}`;
+
 /** The bytes of the small PNG. */
 const PNG_BYTES = Buffer.from(PNG.split(',')[1], 'base64');
 
@@ -142,6 +148,74 @@ test('the conversation of a role is cut out as well', () => {
     assert.ok(!JSON.stringify(items).includes('base64'));
     assert.match(items[0].content[0].text, /\[picture attached/);
     assert.match(items[1].output, /\[file attached/);
+});
+
+test('the SVG is a text: the model reads the document, not the base64', () => {
+    // The SVG — это XML. A model cannot draw from an SVG given as an image, and a wall
+    // of base64 is noise to it. So the document goes as text.
+    const { assets } = scrubDataUrls(`The picture: ${SVG}`);
+    assert.equal(assets[0].kind, 'text');
+    assert.equal(assets[0].mime, 'image/svg+xml');
+    // The документ на месте — целиком.
+    assert.match(assets[0].text, /<svg/);
+    assert.match(assets[0].text, /fill="blue"/);
+    const part = assetPart(assets[0]);
+    assert.equal(part.type, 'input_text');
+    assert.match(part.text, /<svg/);
+    assert.ok(!part.text.includes('base64'));
+});
+
+test('the SVG in the request goes as its own block', () => {
+    const body = buildResponsesBody({
+        model: 'test',
+        input: `The picture of the reference: ${SVG}`,
+    });
+    const content = body.input[0].content;
+    // The документ — отдельным блоком текста, а не картинкой.
+    const text = content.filter((part) => part.type === 'input_text').map((part) => part.text).join('\n');
+    assert.match(text, /vector document/);
+    assert.match(text, /<svg/);
+    // The картинки в запросе нет: SVG — не картинка.
+    assert.equal(content.filter((part) => part.type === 'input_image').length, 0);
+});
+
+test('the same picture comes back once', () => {
+    // The одна и та же картинка в тексте дважды — это **одна** картинка для модели.
+    const { text, assets } = scrubDataUrls(`first ${PNG} second ${PNG}`);
+    assert.equal(assets.length, 1);
+    // The второе упоминание — ссылка на первое.
+    assert.match(text, /the same one again/);
+    // The base64 в тексте нет ни разу.
+    assert.ok(!text.includes('base64'));
+});
+
+test('the same picture in different items comes back once too', () => {
+    const { items, assets } = scrubItems([
+        { type: 'function_call_output', call_id: 'c1', output: `the file: ${PNG}` },
+        { type: 'function_call_output', call_id: 'c2', output: `and again: ${PNG}` },
+    ]);
+    assert.equal(assets.length, 1);
+    assert.match(items[1].output, /the same one again/);
+});
+
+test('the different pictures come back as they are', () => {
+    const other = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACklEQVR4nGP4DwABAQEBpFPCpAAAAAAElFTkSuQmCC';
+    const { assets } = scrubItems([
+        { type: 'function_call_output', call_id: 'c1', output: `one: ${PNG}` },
+        { type: 'function_call_output', call_id: 'c2', output: `two: ${other}` },
+    ]);
+    assert.equal(assets.length, 2);
+});
+
+test('the assets of one conversation have different names', () => {
+    // Раньше счётчик имён начинался с нуля в каждом элементе, и два аквата получали
+    // одно и то же имя `data-1.png`.
+    const { assets } = scrubItems([
+        { type: 'function_call_output', call_id: 'c1', output: `one: ${PNG}` },
+        { type: 'function_call_output', call_id: 'c2', output: `two: ${PDF}` },
+    ]);
+    assert.equal(assets.length, 2);
+    assert.notEqual(assets[0].name, assets[1].name);
 });
 
 test('the request carries the picture as a part and not as text', () => {

@@ -17,13 +17,15 @@
  *   The file is the same in every package of the house: when it changes, it changes
  *   everywhere.
  *
- * @depends none
+ * @depends node:crypto
  * @usedBy openai/responses, roles/index, openai/chat
  * @exports DATA_URL_PATTERN, scrubDataUrls, scrubItems, assetPart, assetNote, dataUrlExtension,
  *          sniffType, isTextBytes
  * @ai.tags data-urls, images, requests
  * @ai.hint pure
  */
+
+import { createHash } from 'node:crypto';
 
 /**
  * The pattern of a data URL: the type of the file, the parameters, the mark of the base64
@@ -225,8 +227,14 @@ export function sniffType(bytes, declared = '') {
     if (looksLikeText(buffer)) {
         const text = buffer.toString('utf8');
         const head = text.trimStart().slice(0, 64).toLowerCase();
+        // **The SVG is a text.** It is XML — markup that a model reads and writes, not a
+        // picture. So it goes into the request as **text**: the model gets the document,
+        // and not a wall of base64 that it cannot use.
+        //
+        // (A model cannot draw from an SVG given as an image — it has no raster there.
+        // The document itself is what the model needs.)
         if (head.startsWith('<svg') || (head.startsWith('<?xml') && text.includes('<svg'))) {
-            return { mime: 'image/svg+xml', kind: 'file', text };
+            return { mime: 'image/svg+xml', kind: 'text', text };
         }
         if (head.startsWith('<!doctype html') || head.startsWith('<html')) {
             return { mime: 'text/html', kind: 'text', text };
@@ -252,16 +260,38 @@ export function sniffType(bytes, declared = '') {
  *
  * The text that is left carries a short note instead of every data URL, and the payloads
  * come back as the assets: a picture, a file or a text.
+ *
+ * The **same bytes** come back **once**. A picture that is in the text twice — and it
+ * often is: the answer of a tool names it, and the log repeats it — is one picture for
+ * the model, not two. The second mention becomes a reference to the first, and the
+ * request does not grow.
+ *
+ * The key of the sameness is the **bytes**, not the text of the data URL: two data URLs
+ * that spell the same picture differently are the same picture.
+ *
  * @param {string} text
- * @param {{ minLength?: number }} [options] the shortest data URL that is worth cutting
+ * @param {{ minLength?: number, seen?: Map<string, object> }} [options]
+ *   the shortest data URL that is worth cutting; `seen` — the map of the assets that are
+ *   already cut out, so the same bytes in different items are one asset
  * @returns {{ text: string, assets: object[] }}
  * @exports
  * @ai.hint pure
  */
-export function scrubDataUrls(text, { minLength = 0 } = {}) {
+export function scrubDataUrls(text, { minLength = 0, seen = null } = {}) {
     const body = String(text ?? '');
     if (!body.includes('data:')) return { text: body, assets: [] };
     const assets = [];
+    // The карта одинаковых: хэш байтов → актив, который уже приложен. The карта может
+    // быть общей для нескольких вызовов — тогда одинаковые байты в разных кусках текста
+    // дают один актив.
+    const known = seen instanceof Map ? seen : new Map();
+    // The счётчик имён — сквозной: два актива не должны называться одинаково.
+    const counterKey = '__counter';
+    const nextName = () => {
+        const current = Number(known.get(counterKey) ?? 0) + 1;
+        known.set(counterKey, current);
+        return current;
+    };
     const pattern = new RegExp(DATA_URL_PATTERN.source, 'gi');
     const out = body.replace(pattern, (match, mime, params, base64, payload) => {
         if (match.length < Math.max(0, Number(minLength) || 0)) return match;
@@ -287,6 +317,13 @@ export function scrubDataUrls(text, { minLength = 0 } = {}) {
         // The name of the caller is a claim; the bytes are the fact.
         const sniffed = sniffType(bytes, claimed);
         const kind = sniffed.kind;
+        // The одинаковые байты — одна картинка. The второй упоминание — ссылка.
+        const key = createHash('sha256').update(bytes).digest('hex');
+        const previous = known.get(key);
+        if (previous) {
+            // The повтор: актив не создаётся, а в тексте стоит ссылка на первый.
+            return `[${assetNote(previous).replace(/^\[/, '').replace(/\]$/, '')} — the same one again]`;
+        }
         const asset = {
             kind,
             mime: sniffed.mime,
@@ -294,9 +331,10 @@ export function scrubDataUrls(text, { minLength = 0 } = {}) {
             bytes: bytes.length,
             base64: isBase64 ? payload.replace(/\s+/g, '') : bytes.toString('base64'),
             text: kind === 'text' ? sniffed.text : null,
-            name: `data-${assets.length + 1}.${dataUrlExtension(sniffed.mime)}`,
+            name: `data-${nextName()}.${dataUrlExtension(sniffed.mime)}`,
         };
         assets.push(asset);
+        known.set(key, asset);
         return assetNote(asset);
     });
     return { text: out, assets };
@@ -304,6 +342,21 @@ export function scrubDataUrls(text, { minLength = 0 } = {}) {
 
 /**
  * The part of a request that carries an asset.
+ *
+ * The kinds of the assets and the parts they become:
+ *
+ * | Актив | Часть запроса |
+ * |---|---|
+ * | картинка (`image/png`, `image/jpeg`, …) | `input_image` с data URL |
+ * | **SVG** | `input_text` с **самим документом** |
+ * | текст (`text/plain`, `application/json`, `text/html`) | `input_text` с текстом |
+ * | файл (pdf, zip, шрифт, …) | `input_file` с байтами |
+ *
+ * The SVG is the odd one out: it is a picture by its name, but it is **text** by its
+ * nature. A model cannot draw from an SVG given as an image, and a wall of base64 is
+ * noise to it. So the document goes as text — and the house says what it is, so the
+ * model knows it is reading a vector document and not a paragraph.
+ *
  * @param {object} asset the asset of `scrubDataUrls`
  * @returns {object|null}
  * @exports
@@ -315,6 +368,13 @@ export function assetPart(asset) {
         return { type: 'input_image', image_url: `data:${asset.mime};base64,${asset.base64}` };
     }
     if (asset.kind === 'text') {
+        // The SVG — документ: модель читает разметку, а не буквы.
+        if (asset.mime === 'image/svg+xml') {
+            return {
+                type: 'input_text',
+                text: `The vector document (SVG):\n\`\`\`svg\n${String(asset.text ?? '')}\n\`\`\``,
+            };
+        }
         return { type: 'input_text', text: String(asset.text ?? '') };
     }
     return { type: 'input_file', filename: asset.name, file_data: asset.base64 };
@@ -334,8 +394,13 @@ export function assetPart(asset) {
 export function scrubItems(items, { minLength = 0 } = {}) {
     const assets = [];
     const out = [];
+    // The карта одинаковых — общая для всех элементов: одна картинка в двух ответах
+    // инструментов — это **одна** картинка для модели, а не две. The счётчик имён — тоже
+    // общий: раньше каждый элемент начинал его с нуля, и два актива получали одно и то же
+    // имя `data-1.png`.
+    const seen = new Map();
     const take = (text) => {
-        const scrubbed = scrubDataUrls(text, { minLength });
+        const scrubbed = scrubDataUrls(text, { minLength, seen });
         for (const asset of scrubbed.assets) assets.push(asset);
         return scrubbed.text;
     };
