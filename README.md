@@ -586,6 +586,33 @@ a project and it changes files. So it lives under the same law, by the same func
 - the files it changed — the section `server` of `.ai/manifest.json`, signed by the same
   `signRun` that signs the runs of the bus.
 
+### The editor that speaks ACP
+
+The `vscode-acp` extension (<https://github.com/formulahendry/vscode-acp>) is an ACP client
+for VS Code, and it works with the agent of the house: it uses the official SDK
+(`@agentclientprotocol/sdk`), and the agent answers it exactly as the specification says.
+
+Add the agent to the settings of the extension:
+
+```jsonc
+{
+  "acp.agents": {
+    "ai-serve": {
+      "command": "node",
+      "args": ["C:/Projects/Universal-AI/submodules/u2ai-server/bin/ai-serve.js", "acp"]
+    }
+  }
+}
+```
+
+The extension gives the agent the file system of the editor (`fs.readTextFile`,
+`fs.writeTextFile`) and its terminal (`terminal: true`), so the agent reads the unsaved
+buffer of the editor and runs the commands in the terminal of the editor.
+
+The extension shows the traffic of the protocol in the channel **ACP Traffic**, and the log
+of the service in the channel **ACP Client**. When something does not show up, those two
+channels say where the conversation stopped.
+
 ### The agent of another system
 
 The protocol of the house is one file set, and the difference between two agents of the
