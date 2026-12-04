@@ -32,6 +32,7 @@ import {
     normalizeChatResult,
     responsesRouteUnsupported,
     stripRejectedFields,
+    stripRejectedResponsesFields,
     chatGaps,
     droppedTools,
     CHAT_PATH,
@@ -233,6 +234,33 @@ test('a refused field is dropped and the call may be repeated', () => {
     assert.deepEqual(removed, ['temperature']);
     assert.equal(body.temperature, undefined);
     assert.equal(body.max_completion_tokens, 100);
+});
+
+test('a refused field of the Responses body is dropped and the call may be repeated', () => {
+    // A strict gateway refuses the reasoning by name: "Unsupported field:
+    // request.reasoning". The field is optional, so it goes away and the call is
+    // repeated once.
+    const { body, removed } = stripRejectedResponsesFields(
+        { model: 'm', input: 'x', reasoning: { effort: 'low' }, store: false },
+        { status: 400, message: 'Unsupported field: request.reasoning' },
+    );
+    assert.deepEqual(removed, ['reasoning']);
+    assert.equal(body.reasoning, undefined);
+    assert.equal(body.store, false);
+    assert.equal(body.model, 'm');
+    // A refusal that is not about a field changes nothing.
+    const other = stripRejectedResponsesFields(
+        { model: 'm', reasoning: { effort: 'low' } },
+        { status: 400, message: 'the model is not allowed for this key' },
+    );
+    assert.deepEqual(other.removed, []);
+    assert.ok(other.body.reasoning);
+    // Only a 400 is a refusal of a field.
+    const server = stripRejectedResponsesFields(
+        { model: 'm', reasoning: { effort: 'low' } },
+        { status: 500, message: 'Unsupported field: request.reasoning' },
+    );
+    assert.deepEqual(server.removed, []);
 });
 
 test('the chat transport names what it cannot carry', () => {

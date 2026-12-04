@@ -357,6 +357,9 @@ export function fitInsertion(insertion, beforeCursor, afterCursor) {
  * The completion of one frame of the editor.
  *
  * The frame holds the file and the cursor: `{ id, content, cursor: { line, character } }`.
+ * The frame may also name the **model** of the completion: the editor knows the model
+ * the user wants for the ghost text, and the model of the completion of the house is
+ * the model of the agent when the frame says nothing.
  *
  * @param {{ client: object, config?: object|null, frame: object, signal?: AbortSignal|null }} options
  * @returns {Promise<{ id: string|null, text: string, context: object, raw: object }>}
@@ -371,8 +374,12 @@ export async function completeAtCursor({ client, config = null, frame = {}, sign
         path: frame.path,
         language: frame.language,
     });
+    // The model of the frame wins over the model of the house: the editor asks for the
+    // model the user named, and the completion of the house is the model of the agent
+    // when the frame says nothing.
+    const asked = typeof frame.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
     const raw = await client.responses.create({
-        model: resolveModelRef(config?.completion?.model ?? config?.model ?? null, config, {
+        model: resolveModelRef(asked ?? config?.completion?.model ?? config?.model ?? null, config, {
             effort: config?.completion?.effort ?? 'low',
         }),
         instructions: COMPLETION_INSTRUCTIONS,

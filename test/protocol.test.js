@@ -153,6 +153,20 @@ test('the complete frame needs an id, a text and a cursor', () => {
     assert.equal(validateFrame({ ...good, cursor: { line: 0 } }).code, 'bad_request');
 });
 
+test('the complete frame may name the model of the completion', () => {
+    const good = { type: 'complete', id: 'c1', content: 'x', cursor: { line: 0, character: 3 } };
+    // The editor names the model the user wants: the model of the completion is separate
+    // from the model of the agent.
+    assert.equal(validateFrame({ ...good, model: 'deepseek/deepseek-v4.1-flash' }).ok, true);
+    assert.equal(validateFrame({ ...good, model: 'group:small' }).ok, true);
+    // No model at all is fine: the house asks its own.
+    assert.equal(validateFrame(good).ok, true);
+    assert.equal(validateFrame({ ...good, model: null }).ok, true);
+    // A model that is not a string is a mistake of the client.
+    assert.equal(validateFrame({ ...good, model: 42 }).code, 'bad_request');
+    assert.equal(validateFrame({ ...good, model: '  ' }).code, 'bad_request');
+});
+
 test('the values that go out are sanitized', () => {
     const cycle = { name: 'x' };
     cycle.self = cycle;

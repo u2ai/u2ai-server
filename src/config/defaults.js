@@ -58,6 +58,7 @@ export const defaults = {
       { model: 'google/gemini-3.8-flash' },
       { model: 'minimax/minimax-m3.1-flash' },
       { model: 'z-ai/glm-5.3-flashx' },
+      { model: 'deepseek/deepseek-v4.1-flash' }
     ],
   },
   reasoning: { effort: 'medium', summary: 'auto', mode: null },
@@ -195,7 +196,7 @@ export const defaults = {
      * A completion is a small action: the insertion of a few characters. The group of the
      * small models answers it — the cheapest model that fits the work.
      */
-    model: 'group:small',
+    model: 'deepseek/deepseek-v4.1-flash',
     /** The reasoning effort of the completion. */
     effort: 'low',
   },
@@ -257,7 +258,7 @@ export const defaults = {
     executor: {},
     tooler: {},
     // The suggester answers questions about the project: a small action, a cheap model.
-    suggester: { model: 'group:small' },
+    suggester: { model: 'deepseek/deepseek-v4.1-flash' },
   },
 
   /** Extra named roles merged into the role registry at load. */

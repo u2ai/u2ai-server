@@ -27,6 +27,7 @@ import {
     normalizeChatResult,
     responsesRouteUnsupported,
     stripRejectedFields,
+    stripRejectedResponsesFields,
     toChatBody,
 } from './chat.js';
 import { resolveModelRef } from '../model/refs.js';
@@ -318,7 +319,19 @@ export async function createClient({ config, env = process.env, signal = null, o
                 stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
             });
         } catch (error) {
-            if (!responsesRouteUnsupported(error)) throw error;
+            // A strict gateway may refuse one optional field of the Responses body —
+            // "Unsupported field: request.reasoning" is the common one. The field is
+            // optional: the model answers without it, only without the effort of the
+            // reasoning. So the field goes away and the call is repeated once.
+            if (!responsesRouteUnsupported(error)) {
+                const { body: stripped, removed } = stripRejectedResponsesFields(body, error);
+                if (!removed.length) throw error;
+                announce({ type: 'request.adjust', removed });
+                return await call('responses', {
+                    method: 'POST', body: stripped, kind: 'text', model: wantedModel, signal: callSignal,
+                    stream: stream ? 'responses' : false, onEvent: callEvent, supports: 'responses',
+                });
+            }
             const gaps = chatGaps(body);
             if (gaps.length) {
                 announce({ type: 'transport.fallback', reason: `the host has no Responses API; dropped: ${gaps.join(', ')}` });

@@ -245,6 +245,30 @@ test('the completion needs a client', async () => {
   await assert.rejects(() => completeAtCursor({ frame: {} }), /client/);
 });
 
+test('the model of the frame wins over the model of the house', async () => {
+  const { client, calls } = fakeClient('const b = 2;');
+  // The editor names the model the user wants for the ghost text: the model of the
+  // completion is separate from the model of the agent.
+  await completeAtCursor({
+    client,
+    config: { model: 'agent-model', completion: { model: 'house-model', effort: 'low' } },
+    frame: {
+      id: 'c1', content: 'const a = 1;\n', cursor: { line: 0, character: 12 },
+      model: 'editor-model',
+    },
+  });
+  assert.equal(calls[0].model, 'editor-model');
+
+  const other = fakeClient('const b = 2;');
+  await completeAtCursor({
+    client: other.client,
+    config: { model: 'agent-model', completion: { model: 'house-model', effort: 'low' } },
+    frame: { id: 'c2', content: 'const a = 1;\n', cursor: { line: 0, character: 12 } },
+  });
+  // The frame says nothing: the house asks its own model.
+  assert.equal(other.calls[0].model, 'house-model');
+});
+
 test('the HTTP bridge needs the token and answers with the text', async () => {
   const home = await tempHome();
   const handle = await startServe({

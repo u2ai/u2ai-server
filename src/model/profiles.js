@@ -30,9 +30,13 @@ import { ENUMS } from '../config/constants.js';
  *     it cost the same seconds. The model is the fallback of the house.
  */
 export const MODEL_PROFILES = Object.freeze({
+    'minimax/minimax-m4': { window: 1000 * 1000 * 4, maxOutput: 512 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format' },
     'minimax/minimax-m3.1-flash': { window: 1000 * 1000 * 4, maxOutput: 512 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format' },
     'google/gemini-4-hydrogen': { window: 1024 * 1024 * 4, maxOutput: 64 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'auto' },
     'moonshotai/kimi-k3.1-pro': { window: 1024 * 1024 * 4, maxOutput: 1024 * 1024, ceiling: 'high', efforts: ['none', 'low', 'medium', 'high'], schemaChannel: 'auto' },
+    // The completion model of the house: a window of a million tokens and no ceiling of
+    // the effort that the card names.
+    'deepseek/deepseek-v4.1-flash': { window: 1024 * 1024, maxOutput: 64 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'auto' },
     'openai/gpt-6.1-sol': { window: 272 * 1024 * 4, maxOutput: 128 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format' },
     'openai/gpt-6.1-terra': { window: 272 * 1024 * 4, maxOutput: 128 * 1024, ceiling: 'high', efforts: ['low', 'medium', 'high'], schemaChannel: 'format' },
     'openai/gpt-6-luna': { window: 272 * 1024 * 4, maxOutput: 128 * 1024, ceiling: 'xhigh', efforts: ['low', 'medium', 'high', 'xhigh'], schemaChannel: 'format' },
@@ -42,9 +46,9 @@ export const MODEL_PROFILES = Object.freeze({
 
 /** The profile of a model that is not in the table. */
 const DEFAULT_PROFILE = Object.freeze({
-    window: 131_072,
+    window: 128 * 1024,
     maxOutput: 16_384,
-    ceiling: 'medium',
+    ceiling: 'high',
     efforts: ['low', 'medium', 'high'],
 });
 

@@ -57,6 +57,7 @@ test('the group of the house is a list of members with the limits of their conte
         'google/gemini-3.8-flash',
         'minimax/minimax-m3.1-flash',
         'z-ai/glm-5.3-flashx',
+        'deepseek/deepseek-v4.1-flash',
     ]);
     assert.equal(members[1].maxContext, 100_000);
     assert.equal(members[0].maxContext, null);
@@ -83,18 +84,20 @@ test('the peers of the group stand behind the model in the chain of the fallback
     const config = configFor();
     assert.deepEqual(
         groupLadder(config, 'openai/gpt-6-luna'),
-        ['anthropic/claude-haiku-5.5', 'google/gemini-3.8-flash', 'minimax/minimax-m3.1-flash', 'z-ai/glm-5.3-flashx'],
+        ['anthropic/claude-haiku-5.5', 'google/gemini-3.8-flash', 'minimax/minimax-m3.1-flash', 'z-ai/glm-5.3-flashx', 'deepseek/deepseek-v4.1-flash'],
     );
     assert.ok(fallbackChain(config, 'openai/gpt-6-luna').includes('anthropic/claude-haiku-5.5'));
     // A model of no group keeps the chain of the house.
     assert.deepEqual(familyLadder(config, 'openai/gpt-6-luna'), []);
 });
 
-test('the small actions of the service answer on the group of the small models', () => {
+test('the small actions of the service answer on the model of the completion', () => {
     const config = configFor();
-    assert.equal(defaults.completion.model, 'group:small');
-    assert.equal(defaults.roles.suggester.model, 'group:small');
-    assert.equal(resolveRoleSettings(config, 'suggester').model, 'openai/gpt-6-luna');
+    // The completion has its own model: the model of the agent does the work, and the
+    // completion answers the caret. The two are separate.
+    assert.equal(defaults.completion.model, 'deepseek/deepseek-v4.1-flash');
+    assert.equal(defaults.roles.suggester.model, 'deepseek/deepseek-v4.1-flash');
+    assert.equal(resolveRoleSettings(config, 'suggester').model, 'deepseek/deepseek-v4.1-flash');
     // The other roles keep the model of the run.
     assert.equal(resolveRoleSettings(config, 'executor').model, 'minimax/minimax-m3.1-flash');
 });

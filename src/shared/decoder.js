@@ -298,6 +298,16 @@ export function validateComplete(frame) {
     if (frame.path !== undefined && typeof frame.path !== 'string') {
         return fail('bad_request', 'The path must be a string.');
     }
+    // The model of the completion: the editor names the model the user wants for the
+    // ghost text. The house asks its own model when the frame says nothing.
+    if (frame.model !== undefined && frame.model !== null) {
+        if (typeof frame.model !== 'string') {
+            return fail('bad_request', 'The model must be a string.');
+        }
+        if (!frame.model.trim()) {
+            return fail('bad_request', 'The model must not be empty.');
+        }
+    }
     if (!isRecord(frame.cursor)) return fail('bad_request', 'The cursor must be an object.');
     if (!Number.isSafeInteger(frame.cursor.line) || frame.cursor.line < 0) {
         return fail('bad_request', 'The line of the cursor must be a whole number.');
