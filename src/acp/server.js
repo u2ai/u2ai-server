@@ -97,6 +97,7 @@ export function createAcpServer({
     turn = null,
     readClientFile = null,
     writeClientFile = null,
+    onEmpty = null,
     name = null,
     version = null,
 } = {}) {
@@ -376,7 +377,17 @@ export function createAcpServer({
             const known = await sessionOf(sessionId);
             if (!known) return unknownSession(id, sessionId);
             await store.close?.(sessionId);
-            return resultOf(id, {});
+            // The answer goes out **first**: the client must see it, and only then the
+            // agent stops. Otherwise the stop kills the answer.
+            const answer = resultOf(id, {});
+            // The client closed the session — and with it the conversation. When no
+            // session is left, the agent has nothing to wait for.
+            const left = await store.list?.();
+            if (Array.isArray(left) && left.length === 0 && typeof onEmpty === 'function') {
+                // The stop happens after the answer: the client must see it.
+                setTimeout(() => onEmpty(), 0);
+            }
+            return answer;
         }
 
         if (method === ACP_METHODS.sessionSetMode) {

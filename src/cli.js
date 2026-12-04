@@ -757,6 +757,11 @@ async function commandAcp(opts) {
             await house.writeHistory(session, entry);
         },
         modes: async () => profile.modes(),
+        // The run of the bus держит процесс живым: сессия отпускает его, когда её
+        // закрывают.
+        onClose: async (session) => {
+            hub.closeDirectRun?.(session.sessionId, 'cancelled', 130);
+        },
         // Серверы MCP, которые назвал клиент, и те, что в конфигурации дома.
         connect: async ({ servers, signal }) => {
             const entries = Array.isArray(servers) ? servers : [];
@@ -775,6 +780,9 @@ async function commandAcp(opts) {
         sessions,
         name: 'ai-serve',
         version: pkg.version,
+        // The client closed the last session — the conversation is over, and the agent
+        // stops: otherwise the process hangs and the editor waits for it forever.
+        onEmpty: () => stop(),
     });
 
     // Транспорт: сообщения протокола — в stdout, всё остальное — в stderr.
@@ -782,8 +790,11 @@ async function commandAcp(opts) {
     server.setTransport(write);
 
     const handle = startAcpStdio({ server, input: process.stdin, output: process.stdout });
-    // Клиент закрыл поток — сервер останавливается.
-    process.stdin.once('end', stop);
+    // The client closed the stream — the agent stops. Both events matter: `end` is the
+    // graceful end of the input, `close` is the socket that died with the client.
+    const onInputEnd = () => stop();
+    process.stdin.once('end', onInputEnd);
+    process.stdin.once('close', onInputEnd);
 
     await new Promise((resolve) => {
         if (controller.signal.aborted) resolve();
@@ -791,7 +802,8 @@ async function commandAcp(opts) {
     });
 
     handle.close();
-    process.stdin.off('end', stop);
+    process.stdin.off('end', onInputEnd);
+    process.stdin.off('close', onInputEnd);
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
     return EXIT.ok;

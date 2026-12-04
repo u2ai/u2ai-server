@@ -51,7 +51,7 @@ import {
     acpSessionStateFile,
     createAcpHouse,
 } from '../src/acp/house.js';
-import { createServerProfile, SERVER_MODES } from '../src/acp/profile-server.js';
+import { createServerProfile, SERVER_MODES, serverMode } from '../src/acp/profile-server.js';
 import { createHub } from '../src/server/u2ai.js';
 import { readFile } from 'node:fs/promises';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -1075,6 +1075,130 @@ test('the profile of the server asks the client for the file', async () => {
     assert.equal(asked[0][1].path, path.resolve('/tmp/project/a.js'));
 });
 
+// --- the modes of the session ---------------------------------------------------------------------
+
+test('the mode of the session cuts the tools of the agent', async () => {
+    const profile = createServerProfile({ config: null, hub: null, root: path.resolve('/tmp/project') });
+    const code = await profile.tools({ mode: 'code' });
+    const ask = await profile.tools({ mode: 'ask' });
+    assert.ok(code.some((tool) => tool.name === 'write_file'));
+    assert.ok(!ask.some((tool) => tool.name === 'write_file'));
+    // The reading is in обоих режимах.
+    assert.ok(ask.some((tool) => tool.name === 'read_file'));
+});
+
+test('every mode of the server carries a budget of the turns', () => {
+    for (const mode of SERVER_MODES) {
+        assert.ok(mode.maxTurns > 0, `the mode ${mode.id} must have a budget`);
+        assert.ok(mode.mode, `the mode ${mode.id} must name the behaviour`);
+        assert.ok(mode.tools, `the mode ${mode.id} must name the tools`);
+    }
+});
+
+test('the mode of the session is the first of the list by default', async () => {
+    const store = createSessionStore({
+        cwd: path.resolve('/tmp/project'),
+        modes: async () => SERVER_MODES.map((mode) => ({ ...mode })),
+    });
+    const session = await store.create({ cwd: path.resolve('/tmp/project') });
+    // The first mode of the list — рабочий: редактор пришёл работать, а не читать.
+    assert.equal(session.mode, SERVER_MODES[0].id);
+    assert.equal(SERVER_MODES[0].id, 'code');
+});
+
+test('the mode of a session can be changed', async () => {
+    const store = createSessionStore({
+        cwd: path.resolve('/tmp/project'),
+        modes: async () => SERVER_MODES.map((mode) => ({ ...mode })),
+    });
+    const session = await store.create({ cwd: path.resolve('/tmp/project') });
+    await store.setMode(session.sessionId, 'ask');
+    assert.equal((await store.get(session.sessionId)).mode, 'ask');
+});
+
+test('the mode of the server is found by its name', () => {
+    assert.equal(serverMode('code').id, 'code');
+    assert.equal(serverMode('ask').tools, 'read');
+    assert.equal(serverMode('nope'), null);
+});
+
+test('the closing of the last session tells the agent to stop', async () => {
+    // The client закрывает последнюю сессию — и разговор кончен. Агент должен уйти, а не
+    // висеть: редактор ждёт его, и процесс живёт, пока агент жив.
+    let stopped = 0;
+    const store = createSessionStore({
+        cwd: path.resolve('/tmp/project'),
+        modes: async () => SERVER_MODES.map((mode) => ({ ...mode })),
+    });
+    const server = createAcpServer({
+        profile: profileOf(),
+        sessions: store,
+        turn: runAcpTurn,
+        onEmpty: () => { stopped += 1; },
+    });
+    const session = await store.create({ cwd: path.resolve('/tmp/project') });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/close',
+        params: { sessionId: session.sessionId },
+    });
+    // The stop happens after the answer: the client must see it first.
+    await wait(30);
+    assert.equal(stopped, 1);
+});
+
+test('the closing of one session of two does not stop the agent', async () => {
+    let stopped = 0;
+    const store = createSessionStore({
+        cwd: path.resolve('/tmp/project'),
+        modes: async () => SERVER_MODES.map((mode) => ({ ...mode })),
+    });
+    const server = createAcpServer({
+        profile: profileOf(),
+        sessions: store,
+        turn: runAcpTurn,
+        onEmpty: () => { stopped += 1; },
+    });
+    const first = await store.create({ cwd: path.resolve('/tmp/project') });
+    await store.create({ cwd: path.resolve('/tmp/project') });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/close',
+        params: { sessionId: first.sessionId },
+    });
+    assert.equal(stopped, 0);
+});
+
+test('the closing of a session releases the run of the bus', async () => {
+    // The run of the bus держит процесс живым: закрытая сессия отпускает его.
+    const closed = [];
+    const store = createSessionStore({
+        cwd: path.resolve('/tmp/project'),
+        onClose: async (session) => { closed.push(session.sessionId); },
+    });
+    const session = await store.create({ cwd: path.resolve('/tmp/project') });
+    await store.close(session.sessionId);
+    assert.deepEqual(closed, [session.sessionId]);
+});
+
+test('the transport lets the input go, so the process can leave', async () => {
+    // The input of the client держит event loop: пока поток в режиме flowing, процесс не
+    // уходит, даже когда работа кончена. Пауза потока — это и есть выход.
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let paused = false;
+    input.pause = () => { paused = true; };
+    const handle = startAcpStdio({
+        server: createAcpServer({ profile: profileOf(), sessions: storeOf() }),
+        input,
+        output,
+    });
+    handle.close();
+    assert.equal(paused, true);
+});
+
 // --- the bugs of the road ------------------------------------------------------------------------
 
 test('the answer of the client to a request of the agent is read', async () => {
@@ -1462,7 +1586,8 @@ test('the profile of the server offers the modes of the house', async () => {
     const profile = createServerProfile({ config: null, hub: null });
     const modes = await profile.modes();
     assert.equal(modes.length, SERVER_MODES.length);
-    assert.deepEqual(modes.map((mode) => mode.id), ['ask', 'plan', 'code', 'auto']);
+    // The first mode of the list — рабочий: `ask` идёт после, а не первым.
+    assert.deepEqual(modes.map((mode) => mode.id), ['code', 'auto', 'ask', 'plan']);
 });
 
 test('the catalogue of the profile holds the tools of the server', async () => {

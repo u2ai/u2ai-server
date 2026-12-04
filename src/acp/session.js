@@ -64,6 +64,7 @@ export function createSessionStore({
     history = null,
     modes = null,
     connect = null,
+    onClose = null,
     model = null,
     effort = null,
     id = acpSessionId,
@@ -145,6 +146,21 @@ export function createSessionStore({
         session.proxy = null;
     };
 
+    /**
+     * Close the run of a session: the run of the bus holds the process alive, and the
+     * session has to let it go.
+     *
+     * @param {object} session
+     * @returns {Promise<void>}
+     * @ai.hint io
+     */
+    const closeRun = async (session) => {
+        if (typeof onClose !== 'function') return;
+        try {
+            await onClose(session);
+        } catch { /* the run is gone */ }
+    };
+
     return {
         /**
          * The list of the sessions: what `session/list` answers.
@@ -189,6 +205,7 @@ export function createSessionStore({
         async create(request = {}) {
             const asked = typeof request.cwd === 'string' ? request.cwd.trim() : '';
             const base = asked || cwd || root;
+            const available = await modesOf();
             const session = {
                 sessionId: id(),
                 cwd: base,
@@ -198,10 +215,10 @@ export function createSessionStore({
                 status: 'running',
                 model: model ?? null,
                 effort: effort ?? null,
-                modes: await modesOf(),
+                modes: available,
                 // The mode of the session: по умолчанию — первый в списке режимов
                 // системы. `ask` — это «прочитай и ответь», а редактор пришёл работать.
-                mode: null,
+                mode: available[0]?.id ?? null,
                 mcpServers: Array.isArray(request.mcpServers) ? request.mcpServers : [],
                 systemPrompt: isRecord(request.systemPrompt) ? request.systemPrompt : null,
                 clientCapabilities: isRecord(request.clientCapabilities) ? request.clientCapabilities : {},
@@ -244,6 +261,7 @@ export function createSessionStore({
             if (!session) return;
             session.controller.abort();
             sessions.delete(session.sessionId);
+            await closeRun(session);
             await closeProxy(session);
             await writeState(session, 'removed');
         },
@@ -261,6 +279,7 @@ export function createSessionStore({
             session.controller.abort();
             session.status = 'closed';
             sessions.delete(session.sessionId);
+            await closeRun(session);
             await closeProxy(session);
             await writeState(session, 'closed');
         },

@@ -111,6 +111,9 @@ export function startAcpStdio({ server, input = process.stdin, output = process.
             if (closed) return;
             closed = true;
             input.off?.('data', onData);
+            // The input of the client держит event loop: пока поток в режиме flowing,
+            // процесс не уходит, даже когда работа кончена. Пауза отпускает его.
+            input.pause?.();
             server.close?.();
         },
     };
