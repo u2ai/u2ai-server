@@ -220,11 +220,18 @@ export function createServerAgent({
      * @returns {(args: object) => Promise<string>}
      * @ai.hint io
      */
-    const subagentSpawner = (run, frame, tools, system) => createSubagentSpawner({
+    const subagentSpawner = (run, frame, tools, system, observer = null, register = null, options = {}) => createSubagentSpawner({
         config,
         root: rootOf(run, frame),
         depth: 0,
-        notify: (event) => publish(run.id, event),
+        // The life of the sub-agent идёт и в шину, и наблюдателю: тот, кто спрашивает,
+        // должен видеть делегирование так же, как это видит редактор.
+        notify: (event) => {
+            publish(run.id, event);
+            if (typeof observer === 'function') observer(event);
+        },
+        // The сигнал ребёнка: свой — чтобы отменить именно его, а не весь прогон.
+        childSignal: options.childSignal ?? null,
         // The executor of this server: the same road the tools of the run take.
         executor: async (name, args) => {
             const result = await runTool(run, frame, name, args, run?.controller?.signal ?? null);
@@ -368,6 +375,15 @@ export function createServerAgent({
                 }
             });
         }
+        // The отмена детей: клиент шлёт `session/cancel` с id ребёнка, а дом знает его
+        // по `homeId`. Реестр детей — на запуск сессии, чтобы отмена нашла нужного.
+        const childRuns = new Map();
+        if (direct && typeof request.onCancelChild === 'function') {
+            request.onCancelChild((homeId) => {
+                const child = childRuns.get(String(homeId ?? ''));
+                if (child) child.controller.abort();
+            });
+        }
         // The events of the work идут и в шину, и наблюдателю: тот, кто спрашивает,
         // должен видеть текст и вызовы инструментов так же, как это видит редактор.
         const observer = typeof request.onEvent === 'function' ? request.onEvent : null;
@@ -418,6 +434,32 @@ export function createServerAgent({
                 return { text, stopReason: 'end_turn' };
             }
             for (const call of calls) {
+                // The hand-over to a sub-agent: the tool of the catalog says what has to
+                // happen, and the spawner of this run does it. The report of the sub-agent
+                // goes back to the model as the output of the call.
+                //
+                // Без этой ветки вызов падал бы в `runTool` с ошибкой «the tool
+                // `subagent` is wired in the agent of the run» — делегирование работало
+                // только в прогоне шины, а не в ходе протокола.
+                if (call.name === 'subagent') {
+                    // The сигнал ребёнка: свой, чтобы клиент мог отменить именно его.
+                    const childController = new AbortController();
+                    const childHomeId = String(call.arguments?.childId ?? '');
+                    childRuns.set(childHomeId, childController);
+                    const report = await subagentSpawner(run, frame, tools, system, seen, null, {
+                        childSignal: childController.signal,
+                        childHomeId,
+                    })(call.arguments ?? {});
+                    const id = call.callId ?? call.id ?? null;
+                    input.push({
+                        type: 'function_call',
+                        call_id: id,
+                        name: call.name,
+                        arguments: call.raw ?? JSON.stringify(call.arguments ?? {}),
+                    });
+                    input.push({ type: 'function_call_output', call_id: id, output: report });
+                    continue;
+                }
                 const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes);
                 const id = call.callId ?? call.id ?? null;
                 input.push({

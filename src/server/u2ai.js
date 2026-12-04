@@ -939,6 +939,18 @@ export function createHub({
             return true;
         },
         /**
+         * Cancel the run of a child of the protocol: the run of the bus that holds the
+         * work of the child.
+         * @param {string} runId
+         * @returns {void}
+         * @ai.hint pure
+         */
+        cancelDirectRun(runId) {
+            const run = runs.get(String(runId ?? ''));
+            if (!run || run.source !== 'acp') return;
+            run.controller.abort();
+        },
+        /**
          * Close the run of a session of the protocol.
          * @param {string} runId
          * @param {string} status

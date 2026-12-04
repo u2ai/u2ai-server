@@ -318,6 +318,13 @@ export function createServerProfile({
             // The run of a session of the protocol: без владельца-сокета, но со
             // слушателем — права спрашиваются у клиента через `session/request_permission`.
             openRun: (runId) => (typeof hub?.openDirectRun === 'function' ? hub.openDirectRun(runId) : null),
+            // The отмена ребёнка: клиент присылает `session/cancel` с id ребёнка, а дом
+            // знает его по `homeId` — так и отменяется нужный воркер.
+            onCancelChild: (homeId) => {
+                if (typeof hub?.cancelDirectRun === 'function') {
+                    hub.cancelDirectRun(homeId);
+                }
+            },
             onApproval: (runId, listener) => {
                 if (typeof hub?.setDirectListener !== 'function') return;
                 hub.setDirectListener(runId, async (event) => {
@@ -386,10 +393,16 @@ export function createServerProfile({
         call,
         ask,
         modes: async () => SERVER_MODES.map((mode) => ({ ...mode })),
-        /** The профиль говорит с клиентом через эти две функции. */
+        /** The link to the client: a system may want to learn, что клиент умеет. */
         bindClient,
         /** Что может клиент — для профиля. */
         clientCapability: (name) => (typeof clientHasCapability === 'function' ? clientHasCapability(name) : false),
+        /** The отмена ребёнка: клиент прислал \`session/cancel\` с его id. */
+        cancelChild: async (homeId) => {
+            if (typeof hub?.cancelDirectRun === 'function') {
+                hub.cancelDirectRun(String(homeId ?? ''));
+            }
+        },
     });
 }
 

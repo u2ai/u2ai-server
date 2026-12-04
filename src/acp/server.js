@@ -47,6 +47,7 @@ import {
 import { createProfile } from './profile.js';
 import { runAcpTurn } from './turn.js';
 import { acpPermissionOutcome, acpPermissionRequest } from './permissions.js';
+import { createSubagentBridge } from './subagent.js';
 import { acpPathToRelative } from './paths.js';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -98,6 +99,7 @@ export function createAcpServer({
     readClientFile = null,
     writeClientFile = null,
     onEmpty = null,
+    cancelChild = null,
     name = null,
     version = null,
 } = {}) {
@@ -330,7 +332,17 @@ export function createAcpServer({
 
         // The notifications never get an answer.
         if (method === 'session/cancel') {
-            await store.cancel?.(params?.sessionId);
+            const sessionId = String(params?.sessionId ?? '');
+            // The client может отменить **ребёнка**: у ребёнка своя capability `cancel`,
+            // и отмена его не трогает родителя.
+            const child = subagentsOf(sessionId);
+            if (child) {
+                // The отмена идёт в дом по `homeId` — так id ребёнка переживает
+                // превращение в id сессии протокола.
+                await cancelChild?.(child.homeId ?? child.sessionId);
+                return null;
+            }
+            await store.cancel?.(sessionId);
             return null;
         }
         if (method.startsWith('notifications/')) return null;
@@ -377,6 +389,9 @@ export function createAcpServer({
             const known = await sessionOf(sessionId);
             if (!known) return unknownSession(id, sessionId);
             await store.close?.(sessionId);
+            // The children of the closed session уходят с ней: закрытие родителя
+            // отменяет и детей.
+            bridges.delete(sessionId);
             // The answer goes out **first**: the client must see it, and only then the
             // agent stops. Otherwise the stop kills the answer.
             const answer = resultOf(id, {});
@@ -483,6 +498,29 @@ export function createAcpServer({
     };
 
     /**
+     * The bridge of the children — на сессию: у каждой сессии свои дети.
+     * @type {Map<string, object>}
+     */
+    const bridges = new Map();
+
+    /**
+     * The bridge of the children of a session.
+     * @param {string} sessionId
+     * @returns {object|null}
+     * @ai.hint pure
+     */
+    const subagentsOf = (sessionId) => {
+        const id = String(sessionId ?? '');
+        // The мост лежит под id **родителя**, а ребёнка ищем по всем мостам: клиент
+        // отменяет ребёнка, а не родителя.
+        for (const bridge of bridges.values()) {
+            const child = bridge.get(id);
+            if (child && child.parentSessionId !== id) return child;
+        }
+        return null;
+    };
+
+    /**
      * The turn: the user said something, the agent answers.
      *
      * The work of the turn is the business of the **profile**: the profile asks the model
@@ -498,6 +536,18 @@ export function createAcpServer({
      */
     const runTurn = async ({ session, prompt, signal }) => {
         const runner = typeof turn === 'function' ? turn : runAcpTurn;
+        // The children of the session: мост знает их, и клиент видит их как сессии.
+        const subagents = createSubagentBridge({
+            sessionId: session.sessionId,
+            cwd: session.cwd ?? null,
+            // В первой версии протокола клиент должен объявить `subagents`, иначе агенту
+            // нельзя слать `subagent_update`. Во второй версии правило ушло — и проверка
+            // снимается одной строкой.
+            requireSubagents: true,
+            canShow: () => hasCapability('subagents'),
+            update: (target, payload) => notify(target, payload),
+        });
+        bridges.set(session.sessionId, subagents);
         return await runner({
             session,
             prompt,
@@ -507,6 +557,7 @@ export function createAcpServer({
             hasCapability,
             requestPermission: (request) => requestPermission(session.sessionId, request),
             history: (entrySession, entry) => store.writeHistory?.(entrySession ?? session, entry),
+            subagents,
             update: (update) => notify(session.sessionId, update),
         });
     };
@@ -514,7 +565,7 @@ export function createAcpServer({
     /**
      * The notification of the protocol: `session/update`.
      *
-     * @param {string} sessionId
+     * @param {string} sessionId the session the update belongs to — у ребёнка свой
      * @param {object} update
      * @returns {void}
      * @ai.hint pure

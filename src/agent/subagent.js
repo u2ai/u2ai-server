@@ -167,6 +167,7 @@ export function createSubagentSpawner({
     apiKey = null,
     specs = null,
     signal = null,
+    childSignal = null,
 } = {}) {
     return async function spawn(args = {}) {
         const name = String(args?.role ?? '').trim().toLowerCase();
@@ -208,7 +209,10 @@ export function createSubagentSpawner({
             } catch { /* A missing expected file is the usual case for a sub-agent. */ }
         }
 
-        notify({ type: 'subagent.start', from: 'server', to: name, task, reason });
+        // The child of the protocol: у ребёнка свой id, и по нему его узнают. Имя ребёнка
+        // — это роль, которую он наследовал.
+        const childId = `${name}-${Date.now().toString(36)}`;
+        notify({ type: 'subagent.start', from: 'server', to: name, childId, task, reason });
         // The instructions of the inherited role: the sub-agent speaks them as they are.
         const inherited = textOf(instructions);
         // The API of the house: the sub-agent talks to the same API with the same key.
@@ -262,7 +266,9 @@ export function createSubagentSpawner({
                 shared: shared?.buffer ?? null,
             },
             transport: askedTransport,
-            signal,
+            // The сигнал ребёнка: свой — чтобы клиент мог отменить именно его, а не весь
+            // прогон. Если его нет — сигнал прогона.
+            signal: childSignal ?? signal,
             // The stop of the run travels into the shared memory: the thread sees the flag
             // between its turns, without a message round trip.
             onCancel: shared ? () => shared.cancel() : null,
@@ -304,6 +310,7 @@ export function createSubagentSpawner({
             type: 'subagent.done',
             from: 'server',
             to: name,
+            childId,
             turns: report?.turns ?? 0,
             ok,
             files: existing,

@@ -127,6 +127,7 @@ export async function runAcpTurn({
     requestPermission = null,
     update,
     history = null,
+    subagents = null,
 } = {}) {
     const { text, parts } = acpPromptText(prompt);
     const messageId = acpMessageId('msg_agent');
@@ -221,6 +222,35 @@ export async function runAcpTurn({
                 messageId,
                 content: acpText(String(event.message ?? event.error ?? 'the work failed')),
             });
+            return;
+        }
+        // The life of a sub-agent: the house delegates, and the protocol shows the child
+        // as a session of its own.
+        if (kind === 'subagent.start') {
+            if (!subagents) return;
+            // The id of the child: роль, имя и время — так ребёнка узнают и его события,
+            // и его состояние.
+            const childId = String(event.childId ?? event.to ?? '');
+            const child = subagents.announce({
+                // The `homeId` — id ребёнка в доме: по нему приходят его события и по
+                // нему его отменяют.
+                id: childId,
+                homeId: childId,
+                title: String(event.to ?? 'Sub-agent'),
+                description: String(event.task ?? ''),
+            });
+            if (!child) return;
+            // The parent told the child what to do: that is a message of the parent, and it
+            // goes into the transcript of the child — not as a message of the user.
+            subagents.message(child.sessionId, [acpText(String(event.task ?? ''))]);
+            return;
+        }
+        if (kind === 'subagent.done') {
+            if (!subagents) return;
+            const childId = String(event.childId ?? event.to ?? '');
+            const child = subagents.get(subagents.idFor?.(childId) ?? childId);
+            if (!child) return;
+            subagents.state(child.sessionId, 'idle', event.ok === false ? 'error' : 'end_turn');
         }
     };
 

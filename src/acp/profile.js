@@ -130,6 +130,8 @@ export function createProfile(raw = {}) {
         // profile, and the connection to the client belongs to the server.
         bindClient: typeof raw.bindClient === 'function' ? raw.bindClient : null,
         clientCapability: typeof raw.clientCapability === 'function' ? raw.clientCapability : null,
+        // The отмена ребёнка: клиент прислал `session/cancel` с id ребёнка.
+        cancelChild: typeof raw.cancelChild === 'function' ? raw.cancelChild : null,
     };
     return Object.freeze(profile);
 }

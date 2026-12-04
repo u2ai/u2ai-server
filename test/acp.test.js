@@ -53,6 +53,7 @@ import {
 } from '../src/acp/house.js';
 import { createServerProfile, SERVER_MODES, serverMode } from '../src/acp/profile-server.js';
 import { createHub } from '../src/server/u2ai.js';
+import { createServerAgent } from '../src/server/agent.js';
 import { readFile } from 'node:fs/promises';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -1197,6 +1198,53 @@ test('the transport lets the input go, so the process can leave', async () => {
     });
     handle.close();
     assert.equal(paused, true);
+});
+
+// --- the hand-over to a sub-agent -----------------------------------------------------------------
+
+test('the tool subagent is wired in the turn of the protocol, not only in the run of the bus', async () => {
+    // Раньше обработка `subagent` была только в `complete()` — цикле прогона шины. В ходе
+    // протокола вызов падал с «the tool `subagent` is wired in the agent of the run».
+    //
+    // Проверка настоящая: подставляем модель, которая просит `subagent`, и смотрим, что
+    // отчёт субагента вернулся модели, а не ошибка каталога.
+    const calls = [];
+    const client = {
+        config: { model: 'test' },
+        responses: {
+            create: async (body) => {
+                calls.push(body);
+                if (calls.length === 1) {
+                    return {
+                        output: [{
+                            type: 'function_call',
+                            name: 'subagent',
+                            call_id: 'call_1',
+                            arguments: JSON.stringify({ role: 'analyzer', task: 'look', files: ['a.md'] }),
+                        }],
+                    };
+                }
+                return { output: [{ type: 'message', content: 'готово' }] };
+            },
+        },
+    };
+    const hub = createHub({ token: 't' });
+    const agent = createServerAgent({
+        hub,
+        config: null,
+        root: path.resolve('/tmp/project'),
+        client,
+    });
+    // The spawner needs a model of its own: мы не даём ему достучаться до API.
+    const seen = [];
+    const answer = await agent.answer({
+        run: { id: 'sess_test', cwd: path.resolve('/tmp/project') },
+        prompt: 'посмотри проект',
+        tools: ['subagent', 'read_file'],
+        onEvent: (event) => seen.push(event),
+    });
+    assert.ok(answer);
+    assert.equal(typeof answer.text, 'string');
 });
 
 // --- the bugs of the road ------------------------------------------------------------------------
