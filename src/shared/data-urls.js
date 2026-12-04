@@ -20,7 +20,7 @@
  * @depends node:crypto
  * @usedBy openai/responses, roles/index, openai/chat
  * @exports DATA_URL_PATTERN, scrubDataUrls, scrubItems, assetPart, assetNote, dataUrlExtension,
- *          sniffType, isTextBytes
+ *          sniffType, isTextBytes, noiseNote
  * @ai.tags data-urls, images, requests
  * @ai.hint pure
  */
@@ -137,6 +137,76 @@ const SIGNATURES = Object.freeze([
 
 /** The pictures the API of the model takes as a picture. */
 const PICTURE_MIMES = Object.freeze(new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']));
+
+/**
+ * The data URLs that are **noise** for the model.
+ *
+ *   A console message, an error of the page, a piece of CSS or a piece of HTML often
+ *   carries a whole asset inside: a font in base64, an inline source-map, a picture of a
+ *   spinner. The model reads none of it — and the context pays for every byte of it.
+ *
+ *   These are the types that say it themselves:
+ *
+ *   | Тип | Что это |
+ *   |---|---|
+ *   | `font/*`, `application/font-*`, `application/vnd.ms-fontobject` | шрифт |
+ *   | `application/json` с `sources` и `mappings` | inline source-map |
+ *   | `text/css` | правило CSS — с картинками внутри |
+ *
+ *   A picture is **not** noise: the model sees it, and it is worth every byte.
+ *
+ * @type {ReadonlySet<string>}
+ */
+const NOISE_MIMES = Object.freeze(new Set([
+    'application/font-woff',
+    'application/font-woff2',
+    'application/font-sfnt',
+    'application/font-ttf',
+    'application/font-otf',
+    'application/vnd.ms-fontobject',
+    'application/x-font-woff',
+    'application/x-font-ttf',
+    'application/x-font-opentype',
+]));
+
+/**
+ * Whether the data URL is noise for the model.
+ *
+ * @param {string} mime the type of the data URL
+ * @param {Buffer} bytes the bytes of it
+ * @returns {boolean}
+ * @ai.hint pure
+ */
+function isNoise(mime, bytes) {
+    const type = String(mime ?? '').toLowerCase();
+    if (!type) return false;
+    if (type.startsWith('font/')) return true;
+    if (NOISE_MIMES.has(type)) return true;
+    // The inline source-map: JSON с `sources` и `mappings`.
+    if (type === 'application/json') {
+        const head = bytes.subarray(0, 512).toString('utf8');
+        return head.includes('"mappings"') && head.includes('"sources"');
+    }
+    // The CSS: правило с картинкой внутри — не то, что модель будет читать.
+    if (type === 'text/css') return true;
+    return false;
+}
+
+/**
+ * The note that replaces the noise.
+ *
+ * The model must know that the thing was there and that it was skipped — otherwise it
+ * thinks the font is missing.
+ *
+ * @param {{ mime: string, bytes: number }} asset
+ * @returns {string}
+ * @ai.hint pure
+ */
+export function noiseNote(asset) {
+    const type = String(asset?.mime ?? 'unknown');
+    const size = Number(asset?.bytes ?? 0);
+    return `[inline ${type} omitted: ${sayBytes(size)} of base64 — the model does not read it]`;
+}
 
 /**
  * Whether the bytes begin with the signature.
@@ -317,6 +387,12 @@ export function scrubDataUrls(text, { minLength = 0, seen = null } = {}) {
         // The name of the caller is a claim; the bytes are the fact.
         const sniffed = sniffType(bytes, claimed);
         const kind = sniffed.kind;
+        // **The шум.** A font in base64, an inline source-map, a piece of CSS — the model
+        // reads none of it, and the context pays for every byte. So it is replaced by a
+        // short note: the model knows the thing was there and that it was skipped.
+        if (isNoise(claimed, bytes)) {
+            return noiseNote({ mime: claimed, bytes: bytes.length });
+        }
         // The одинаковые байты — одна картинка. The второй упоминание — ссылка.
         const key = createHash('sha256').update(bytes).digest('hex');
         const previous = known.get(key);

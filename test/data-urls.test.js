@@ -218,6 +218,45 @@ test('the assets of one conversation have different names', () => {
     assert.notEqual(assets[0].name, assets[1].name);
 });
 
+test('the font in base64 is replaced by a short note', () => {
+    // The шрифт в CSS — это мусор для модели: она его не читает, а контекст платит за
+    // каждый байт.
+    const font = `data:font/woff2;base64,${Buffer.from('FAKEFONT'.repeat(100), 'utf8').toString('base64')}`;
+    const { text, assets } = scrubDataUrls(`the rule: ${font}`);
+    assert.equal(assets.length, 0);
+    assert.match(text, /inline font\/woff2 omitted/);
+    // The base64 в тексте не осталось.
+    assert.ok(!text.includes('base64,'));
+    // The заглушка короткая — в отличие от payload.
+    assert.ok(text.length < 120);
+});
+
+test('the inline source-map is replaced by a short note', () => {
+    const map = `data:application/json;base64,${Buffer.from(
+        JSON.stringify({ version: 3, sources: ['a.js'], mappings: 'AAAA' }),
+        'utf8',
+    ).toString('base64')}`;
+    const { text, assets } = scrubDataUrls(`the map: ${map}`);
+    assert.equal(assets.length, 0);
+    assert.match(text, /inline application\/json omitted/);
+});
+
+test('the ordinary json is still a text', () => {
+    // The source-map узнаётся по **содержимому**: обычный JSON — не мусор.
+    const json = `data:application/json;base64,${Buffer.from('{"name":"Hubfolio"}', 'utf8').toString('base64')}`;
+    const { assets } = scrubDataUrls(json);
+    assert.equal(assets.length, 1);
+    assert.equal(assets[0].kind, 'text');
+    assert.equal(assets[0].text, '{"name":"Hubfolio"}');
+});
+
+test('the picture is never noise', () => {
+    // The картинка — не мусор: модель её видит, и она стоит каждого байта.
+    const { assets } = scrubDataUrls(PNG);
+    assert.equal(assets.length, 1);
+    assert.equal(assets[0].kind, 'image');
+});
+
 test('the request carries the picture as a part and not as text', () => {
     const body = buildResponsesBody({
         model: 'test',
