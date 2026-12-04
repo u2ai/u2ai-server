@@ -29,7 +29,7 @@
  * @ai.hint pure
  */
 
-import { acpKindOf } from './protocol.js';
+import { acpKindOf, ACP_METHODS } from './protocol.js';
 import { acpPathToRelative } from './paths.js';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -85,13 +85,15 @@ export function acpToolCatalog(own = [], external = []) {
  * The order of the ways matters, and it is the order of the trust:
  *
  * 1. **the file system of the client** — the client announced it, so the client owns the
- *    file: the editor has the unsaved buffer;
+ *    file: the editor has the unsaved buffer. The call goes **to** the client, and the
+ *    answer comes back as the response of that call;
  * 2. **the tools of the outside** — the MCP-серверы and the clients of the bus;
  * 3. **the tools of the system** — the own tools of the profile.
  *
  * @param {{ name: string, arguments?: object }} call the call of the model
  * @param {{ profile: object, root: string, hasCapability?: Function, proxy?: object|null,
- *           readClient?: Function|null, writeClient?: Function|null }} context
+ *           sessionId?: string|null, ask?: Function|null }} context
+ *   `ask` — запрос к клиенту: `async (method, params) => {}`.
  * @returns {Promise<{ ok: boolean, output: string, summary: string, changes: object[], error: string|null }>}
  * @exports
  * @ai.hint io
@@ -101,21 +103,26 @@ export async function acpCallTool(call, {
     root,
     hasCapability = () => false,
     proxy = null,
-    readClient = null,
-    writeClient = null,
+    sessionId = null,
+    ask = null,
 } = {}) {
     const name = String(call?.name ?? '');
     const args = isRecord(call?.arguments) ? call.arguments : {};
 
     // 1. The file system of the client: the editor has the unsaved buffer.
-    if (name === 'read_file' && hasCapability('fs.readTextFile') && typeof readClient === 'function') {
+    if (name === 'read_file' && hasCapability('fs.readTextFile') && typeof ask === 'function') {
         try {
             const asked = String(args.path ?? '');
             const relative = acpPathToRelative(root, asked);
-            const answer = await readClient({ path: asked, relative });
+            const answer = await ask(ACP_METHODS.fsReadTextFile, {
+                sessionId,
+                path: asked,
+                ...(Number.isInteger(args.start_line) ? { line: args.start_line } : {}),
+            });
+            const content = String(answer?.content ?? '');
             return {
                 ok: true,
-                output: typeof answer === 'string' ? answer : String(answer?.content ?? answer?.text ?? ''),
+                output: content,
                 summary: `read ${relative}`,
                 changes: [],
                 error: null,
@@ -124,11 +131,15 @@ export async function acpCallTool(call, {
             return { ok: false, output: '', summary: '', changes: [], error: error?.message ?? String(error) };
         }
     }
-    if (name === 'write_file' && hasCapability('fs.writeTextFile') && typeof writeClient === 'function') {
+    if (name === 'write_file' && hasCapability('fs.writeTextFile') && typeof ask === 'function') {
         try {
             const asked = String(args.path ?? '');
             const relative = acpPathToRelative(root, asked);
-            await writeClient({ path: asked, relative, content: String(args.content ?? '') });
+            await ask(ACP_METHODS.fsWriteTextFile, {
+                sessionId,
+                path: asked,
+                content: String(args.content ?? ''),
+            });
             return {
                 ok: true,
                 output: `The file ${relative} is written.`,

@@ -239,6 +239,24 @@ export function createAcpServer({
     };
 
     /**
+     * The answer of the client to a request of the agent.
+     *
+     * @param {object} message
+     * @returns {boolean} whether the answer belonged to a request of the agent
+     * @ai.hint pure
+     */
+    const resolveAnswer = (message) => {
+        const key = message?.id === undefined || message?.id === null ? null : String(message.id);
+        if (key === null) return false;
+        const item = pending.get(key);
+        if (!item) return false;
+        pending.delete(key);
+        if (message.error) item.reject(new Error(message.error.message ?? 'the client refused'));
+        else item.resolve(message.result ?? {});
+        return true;
+    };
+
+    /**
      * The answer of `initialize`.
      *
      * @param {object} params
@@ -249,6 +267,11 @@ export function createAcpServer({
         const wanted = Number(params?.protocolVersion);
         const version = ACP_SUPPORTED_VERSIONS.includes(wanted) ? wanted : ACP_PROTOCOL_VERSION;
         clientInfo = isRecord(params?.clientInfo) ? params.clientInfo : null;
+        // The profile of the system learns about the client: what it can do, and how to
+        // ask it. The file system of the editor is asked **through** the client.
+        if (typeof profile.bindClient === 'function') {
+            profile.bindClient({ ask, hasCapability });
+        }
         return {
             protocolVersion: version,
             agentCapabilities: {
@@ -298,7 +321,7 @@ export function createAcpServer({
             // A message without a method is the answer of the client to a request of the
             // agent: the rights of a tool, the file of the editor, its terminal.
             if (id !== undefined && id !== null) {
-                const resolved = resolve(message);
+                const resolved = resolveAnswer(message);
                 if (resolved) return null;
             }
             return errorOf(id ?? null, ACP_ERROR.invalidRequest, 'The method is missing.');
@@ -373,6 +396,12 @@ export function createAcpServer({
             return resultOf(id, {});
         }
 
+        // The file system of the client is NOT a method the client sends us: it is a method
+        // **we** send to the client. The protocol puts the file system of the client on
+        // its side: the editor has the unsaved buffer, and the agent asks it for the file.
+        //
+        // So these two methods are **answers** to our own requests, and they arrive here
+        // without a method of their own. The dispatcher hands them to the waiting request.
         if (method === ACP_METHODS.sessionPrompt) {
             const sessionId = String(params?.sessionId ?? '');
             const known = await sessionOf(sessionId);
@@ -393,61 +422,6 @@ export function createAcpServer({
                 signal: known.controller?.signal ?? null,
             });
             return resultOf(id, answer);
-        }
-
-        // The file system of the client: the editor has the unsaved buffer, so the file is
-        // read by the client, not by us.
-        if (method === ACP_METHODS.fsReadTextFile) {
-            if (!hasCapability('fs.readTextFile')) {
-                return errorOf(id, ACP_ERROR.methodNotFound, 'The client has no file system.');
-            }
-            const sessionId = String(params?.sessionId ?? '');
-            const known = await sessionOf(sessionId);
-            if (!known) return unknownSession(id, sessionId);
-            const asked = String(params?.path ?? '');
-            let relative;
-            try {
-                relative = acpPathToRelative(known.cwd, asked);
-            } catch (error) {
-                return errorOf(id, ACP_ERROR.invalidParams, error?.message ?? String(error));
-            }
-            const answer = await readClientFile?.({
-                sessionId,
-                path: asked,
-                relative,
-                ...(Number.isInteger(params?.line) ? { line: params.line } : {}),
-                ...(Number.isInteger(params?.limit) ? { limit: params.limit } : {}),
-            });
-            if (!answer) {
-                return errorOf(id, ACP_ERROR.internal, 'The file system of the client is not ready.');
-            }
-            return resultOf(id, { content: String(answer.content ?? answer.text ?? '') });
-        }
-
-        if (method === ACP_METHODS.fsWriteTextFile) {
-            if (!hasCapability('fs.writeTextFile')) {
-                return errorOf(id, ACP_ERROR.methodNotFound, 'The client has no file system.');
-            }
-            const sessionId = String(params?.sessionId ?? '');
-            const known = await sessionOf(sessionId);
-            if (!known) return unknownSession(id, sessionId);
-            const asked = String(params?.path ?? '');
-            let relative;
-            try {
-                relative = acpPathToRelative(known.cwd, asked);
-            } catch (error) {
-                return errorOf(id, ACP_ERROR.invalidParams, error?.message ?? String(error));
-            }
-            const answer = await writeClientFile?.({
-                sessionId,
-                path: asked,
-                relative,
-                content: String(params?.content ?? ''),
-            });
-            if (!answer) {
-                return errorOf(id, ACP_ERROR.internal, 'The file system of the client is not ready.');
-            }
-            return resultOf(id, {});
         }
 
         return errorOf(id ?? null, ACP_ERROR.methodNotFound, `There is no method named ${method}.`);
@@ -601,21 +575,22 @@ export function createAcpServer({
             return pending;
         },
         /**
+         * Ask the client: the file system of the editor, its terminal, the rights.
+         * @param {string} method
+         * @param {object} params
+         * @returns {Promise<object>} the answer of the client
+         * @ai.hint io
+         */
+        ask(method, params) {
+            return ask(method, params);
+        },
+        /**
          * The answer of the client to a request of the agent.
          * @param {object} message
          * @returns {boolean} whether the answer belonged to a request of the agent
          * @ai.hint pure
          */
-        resolve(message) {
-            const key = message?.id === undefined || message?.id === null ? null : String(message.id);
-            if (key === null) return false;
-            const item = pending.get(key);
-            if (!item) return false;
-            pending.delete(key);
-            if (message.error) item.reject(new Error(message.error.message ?? 'the client refused'));
-            else item.resolve(message.result ?? {});
-            return true;
-        },
+        resolve: resolveAnswer,
         close() {
             for (const item of pending.values()) item.reject(new Error('The connection is closed.'));
             pending.clear();

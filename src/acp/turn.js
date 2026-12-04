@@ -235,8 +235,7 @@ export async function runAcpTurn({
             requestPermission: typeof requestPermission === 'function' ? requestPermission : null,
             hasCapability: typeof hasCapability === 'function' ? hasCapability : () => false,
             onEvent: forward,
-        });
-        answer = typeof outcome?.text === 'string' ? outcome.text : '';
+        });        answer = typeof outcome?.text === 'string' ? outcome.text : '';
         refusal = typeof outcome?.refusal === 'string' ? outcome.refusal : '';
         if (outcome?.stopReason) stopReason = String(outcome.stopReason);
         if (outcome?.usage) {

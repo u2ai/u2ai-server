@@ -70,6 +70,7 @@ export function createServerProfile({
     approve = 'ask',
     agent = null,
     client = null,
+    sessionId = null,
 } = {}) {
     /**
      * The catalogue of the tools: its own tools and the tools of the clients of the bus.
@@ -102,6 +103,24 @@ export function createServerProfile({
     };
 
     /**
+     * The request to the client: the file system of the editor, its terminal, the rights.
+     *
+     * The request is bound late: the server of the protocol owns the connection to the
+     * client, and the profile is made before it. So the profile asks for the request
+     * through this holder — a function that is set once the server is ready.
+     *
+     * @type {((method: string, params: object) => Promise<object>)|null}
+     */
+    let clientAsk = null;
+
+    /**
+     * The capabilities of the client — тоже от сервера.
+     *
+     * @type {((path: string) => boolean)|null}
+     */
+    let clientHasCapability = null;
+
+    /**
      * Run a tool: through the bus.
      *
      * The bus спрашивает держателя инструмента, и клиент исполняет его сам. Когда
@@ -113,6 +132,37 @@ export function createServerProfile({
      * @ai.hint io
      */
     const call = async (call, context = {}) => {
+        const name = String(call?.name ?? '');
+        const args = call?.arguments && typeof call.arguments === 'object' ? call.arguments : {};
+        const base = context.root ?? root;
+        // The file system of the client идёт **к клиенту**: редактор знает несохранённый
+        // буфер, и агент спрашивает его. Остальное — через шину.
+        const canUseClient = typeof clientAsk === 'function' && typeof clientHasCapability === 'function';
+        if (canUseClient) {
+            const { acpCallTool } = await import('./tools.js');
+            return await acpCallTool({ name, arguments: args }, {
+                profile: { call: callThroughBus },
+                root: base,
+                hasCapability: clientHasCapability,
+                sessionId: context.sessionId ?? sessionId,
+                ask: askClient,
+            });
+        }
+        return await callThroughBus({ name, arguments: args }, context);
+    };
+
+    /**
+     * Run a tool: through the bus.
+     *
+     * The bus спрашивает держателя инструмента, и клиент исполняет его сам. Когда
+     * держателя нет — инструмент исполняет сервер, и права спрашивает шина.
+     *
+     * @param {{ name: string, arguments?: object }} call
+     * @param {{ root?: string }} [context]
+     * @returns {Promise<{ ok: boolean, output: string, summary: string, changes: object[], error: string|null }>}
+     * @ai.hint io
+     */
+    const callThroughBus = async (call, context = {}) => {
         const name = String(call?.name ?? '');
         const args = call?.arguments && typeof call.arguments === 'object' ? call.arguments : {};
         const base = context.root ?? root;
@@ -156,8 +206,8 @@ export function createServerProfile({
      * @returns {Promise<{ text: string, stopReason?: string }>}
      * @ai.hint io
      */
-    const ask = async ({ prompt, parts = [], session = null, signal = null, tools: catalog = [], onEvent = null }) => {
-        if (!agent || typeof agent.start !== 'function') {
+    const ask = async ({ prompt, parts = [], session = null, signal = null, tools: catalog = [], onEvent = null, requestPermission = null }) => {
+        if (!agent || typeof agent.answer !== 'function') {
             throw new Error('The agent of the server is not ready.');
         }
         // The agent of the bus работает через свой run: маршрут и права — его.
@@ -166,37 +216,76 @@ export function createServerProfile({
             cwd: session?.cwd ?? root,
             controller: { signal },
         };
-        const events = [];
-        const answer = await agent.answer?.({
+        // `agent.answer` отдаёт события работы: текст, размышление, вызов инструмента и его
+        // конец. Из них ACP-уведомления строятся в `acp/turn.js`.
+        const answer = await agent.answer({
             run,
             prompt: String(prompt ?? ''),
             parts,
             tools: catalog.map((tool) => tool?.name).filter(Boolean),
-            onEvent: (event) => {
-                events.push(event);
-                onEvent?.(event);
-            },
-        });
-        if (answer && typeof answer.text === 'string') {
-            return { text: answer.text, stopReason: answer.stopReason ?? 'end_turn' };
-        }
-        // The agent of the bus не умеет отвечать напрямую — тогда работает сам цикл роли.
-        const { createRoleAsk } = await import('../roles/index.js');
-        const api = client ?? await createApi(config);
-        const loop = createRoleAsk({
-            client: api,
-            config,
-            root: run.cwd,
-            tools: catalog.map((tool) => tool?.name).filter(Boolean),
-            model,
-            effort: config?.reasoning?.effort ?? null,
-            summary: config?.reasoning?.summary ?? null,
-            maxTurns: config?.limits?.maxTurns ?? 24,
             signal,
             onEvent,
+            // The run of a session of the protocol: без владельца-сокета, но со
+            // слушателем — права спрашиваются у клиента через `session/request_permission`.
+            openRun: (runId) => (typeof hub?.openDirectRun === 'function' ? hub.openDirectRun(runId) : null),
+            onApproval: (runId, listener) => {
+                if (typeof hub?.setDirectListener !== 'function') return;
+                hub.setDirectListener(runId, async (event) => {
+                    if (event?.type !== 'approval') return;
+                    // The client decides: `session/request_permission` — the method of
+                    // the protocol. The decision goes back to the bus.
+                    const decision = typeof requestPermission === 'function'
+                        ? await requestPermission({
+                            toolCallId: String(event.requestId ?? ''),
+                            name: event.request?.name ?? null,
+                            category: event.request?.category ?? null,
+                            rawInput: event.request?.args ?? null,
+                        })
+                        : 'abort';
+                    // The answer of the protocol is an object; the bus speaks the decision.
+                    const choice = decision?.allowed
+                        ? (decision?.remember ? 'always' : 'yes')
+                        : (decision?.remember ? 'abort' : 'no');
+                    listener({ requestId: event.requestId, decision: choice });
+                });
+            },
+            answerApproval: (runId, requestId, decision) => {
+                if (typeof hub?.answerDirectApproval === 'function') {
+                    hub.answerDirectApproval(runId, requestId, decision);
+                }
+            },
         });
-        const result = await loop({ prompt: String(prompt ?? '') });
-        return { text: result?.text ?? '', stopReason: result?.limitReached ? 'max_turn_requests' : 'end_turn' };
+        return {
+            text: typeof answer?.text === 'string' ? answer.text : '',
+            stopReason: answer?.stopReason ?? 'end_turn',
+        };
+    };
+
+    /**
+     * The request to the client — the one the server gives us.
+     *
+     * @param {string} method
+     * @param {object} params
+     * @returns {Promise<object>}
+     * @ai.hint io
+     */
+    const askClient = async (method, params) => {
+        if (typeof clientAsk !== 'function') {
+            throw new Error('The connection of the client is not open.');
+        }
+        return await clientAsk(method, params);
+    };
+
+    /**
+     * Bind the connection of the client to the profile.
+     *
+     * @param {{ ask: Function, hasCapability: Function }} connection
+     * @returns {void}
+     * @ai.hint pure
+     */
+    const bindClient = (connection) => {
+        clientAsk = connection?.ask ?? null;
+        clientHasCapability = connection?.hasCapability ?? null;
     };
 
     return createProfile({
@@ -207,6 +296,10 @@ export function createServerProfile({
         call,
         ask,
         modes: async () => SERVER_MODES.map((mode) => ({ ...mode })),
+        /** The профиль говорит с клиентом через эти две функции. */
+        bindClient,
+        /** Что может клиент — для профиля. */
+        clientCapability: (name) => (typeof clientHasCapability === 'function' ? clientHasCapability(name) : false),
     });
 }
 

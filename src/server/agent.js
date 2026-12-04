@@ -312,7 +312,7 @@ export function createServerAgent({
      * @returns {Promise<object>} the parsed answer of the model
      * @ai.hint io
      */
-    const ask = async (run, { input, tools, system, signal }) => {
+    const ask = async (run, { input, tools, system, signal, onEvent = null }) => {
         const client = await api();
         const raw = await client.responses.create({
             model: resolveModelRef(model ?? config?.model ?? null, config, { effort: config?.reasoning?.effort ?? null }),
@@ -323,9 +323,114 @@ export function createServerAgent({
             summary: config?.reasoning?.summary ?? null,
             stream: true,
             signal,
-            onEvent: (event) => forward(run, event),
+            onEvent: (event) => {
+                forward(run, event);
+                if (typeof onEvent === 'function') onEvent(event);
+            },
         });
         return parseResponse(raw, { schemaName: null });
+    };
+
+    /**
+     * Answer one prompt directly, without a run of the bus.
+     *
+     *   The agent of the bus works through **runs**: the bus gives it the frame of the
+     *   client, and the events of the work go out as `run.event`. The Agent Client
+     *   Protocol has no runs — it has sessions and prompts. So the agent needs a way to
+     *   answer a prompt on its own, with the same streaming and the same tools.
+     *
+     *   The difference is only in the bookkeeping: a run of the bus has an id of its own
+     *   and lives in the hub. Here the id of the session is the id of the run, and the
+     *   tools still go through the hub — so a client that holds a tool still runs it
+     *   itself, and the rights are still asked the same way.
+     *
+     * @param {{ run?: object, prompt: string, parts?: object[], tools?: string[],
+     *           signal?: AbortSignal|null, onEvent?: Function|null }} request
+     * @returns {Promise<{ text: string, stopReason: string }>}
+     * @ai.hint io
+     */
+    const answer = async (request = {}) => {
+        const asked = typeof request.prompt === 'string' ? request.prompt : '';
+        const signal = request.signal ?? null;
+        const run = {
+            id: String(request.run?.id ?? `acp-${Date.now().toString(36)}`),
+            cwd: String(request.run?.cwd ?? root),
+            controller: { signal },
+        };
+        // The run of a session of the protocol: у него нет владельца-сокета, но есть
+        // **слушатель** — агент протокола, который спрашивает клиента о правах.
+        const direct = typeof request.openRun === 'function' ? request.openRun(run.id) : null;
+        if (direct && typeof request.onApproval === 'function') {
+            request.onApproval(run.id, (event) => {
+                // The decision of the client: `yes`, `no`, `always` or `abort`.
+                if (typeof request.answerApproval === 'function') {
+                    request.answerApproval(run.id, String(event?.requestId ?? ''), String(event?.decision ?? 'abort'));
+                }
+            });
+        }
+        // The events of the work идут и в шину, и наблюдателю: тот, кто спрашивает,
+        // должен видеть текст и вызовы инструментов так же, как это видит редактор.
+        const observer = typeof request.onEvent === 'function' ? request.onEvent : null;
+        const frame = {
+            command: 'run',
+            cwd: run.cwd,
+            prompt: asked,
+            approve: 'ask',
+        };
+        const input = [{ role: 'user', content: [textPart(asked)] }];
+        const tools = Array.isArray(request.tools) && request.tools.length
+            ? request.tools
+            : toolsOfRun(config, frame);
+        const system = RUN_INSTRUCTIONS;
+        const maxTurns = Number.isSafeInteger(config?.limits?.maxTurns) && config.limits.maxTurns > 0
+            ? config.limits.maxTurns
+            : 24;
+        // The events of the run идут в наблюдателя: `publish` уже зовёт `onEvent`, но
+        // здесь у прогона нет читателя шины — поэтому подписка своя.
+        const seen = typeof observer === 'function'
+            ? (event) => observer(event)
+            : null;
+        const changes = [];
+        let text = '';
+        let limitReached = false;
+        for (let turn = 1; turn <= maxTurns; turn += 1) {
+            const answerOfModel = await ask(run, {
+                input,
+                tools,
+                system,
+                signal,
+                onEvent: (event) => {
+                    forward(run, event);
+                    seen?.(event);
+                },
+            });
+            if (answerOfModel.text) text = answerOfModel.text;
+            const calls = Array.isArray(answerOfModel.toolCalls) ? answerOfModel.toolCalls : [];
+            if (!calls.length) {
+                seen?.({ type: 'text.done', text });
+                seen?.({ type: 'response.done', usage: answerOfModel.usage ?? null, model: answerOfModel.model ?? null });
+                return { text, stopReason: 'end_turn' };
+            }
+            for (const call of calls) {
+                const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes);
+                const id = call.callId ?? call.id ?? null;
+                input.push({
+                    type: 'function_call',
+                    call_id: id,
+                    name: call.name,
+                    arguments: call.raw ?? JSON.stringify(call.arguments ?? {}),
+                });
+                input.push({
+                    type: 'function_call_output',
+                    call_id: id,
+                    output: result.ok ? result.output : `The tool failed: ${result.error ?? 'unknown error'}`,
+                });
+            }
+        }
+        limitReached = true;
+        seen?.({ type: 'text.done', text });
+        seen?.({ type: 'warning', message: `The limit of the turns is reached: ${maxTurns}.` });
+        return { text, stopReason: limitReached ? 'max_turn_requests' : 'end_turn' };
     };
 
     /**
@@ -509,5 +614,5 @@ export function createServerAgent({
         }
     };
 
-    return { start };
+    return { start, answer };
 }

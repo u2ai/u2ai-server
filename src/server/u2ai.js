@@ -103,6 +103,17 @@ export function createHub({
     const pending = new Map();
     /** @type {Map<string, Array<{ name: string, description: string, parameters: object, client: string, tool: string }>>} */
     const clientTools = new Map();
+    /**
+     * The listeners of the runs without an owner: the runs of a session of the protocol.
+     *
+     * A run of the bus is owned by a socket, and the approval of a tool goes to that
+     * socket. A session of the protocol has no socket — its approval goes to the **agent**
+     * of the protocol, which asks the client with `session/request_permission` and answers
+     * the bus. So the run has a listener instead of an owner.
+     *
+     * @type {Map<string, (event: { type: string, requestId: string, request: object }) => void>}
+     */
+    const listeners = new Map();
 
     /**
      * Send a frame to one socket. A broken socket never breaks the hub.
@@ -136,6 +147,45 @@ export function createHub({
     function publish(runId, event) {
         const frame = runEventFrame(runId, event);
         broadcast(frame, (socket) => socket.authed && (socket.all || socket.subs.has(runId)));
+    }
+
+    /**
+     * Open a run for a session of the Agent Client Protocol.
+     *
+     *   A run of the bus belongs to a socket: the client starts it, and the run ends with
+     *   the socket. A session of the protocol has no socket — it is a conversation, and
+     *   it lives as long as the client wants it.
+     *
+     *   But the tools still go through the same road: the hub asks the holder of a tool
+     *   (the client that claimed it), and if nobody holds it, the server runs it. So the
+     *   run is opened **without an owner**: the tools work, and the run is closed when
+     *   the session says so.
+     *
+     * @param {string} runId the id of the run
+     * @returns {object|null} the run, or null when the id is taken
+     * @ai.hint pure
+     */
+    function openDirectRun(runId) {
+        const id = String(runId ?? '').trim();
+        if (!id) return null;
+        if (runs.has(id)) return null;
+        const run = {
+            id,
+            ownerId: null,
+            status: 'running',
+            startedAt: now(),
+            controller: new AbortController(),
+            queue: [],
+            waiters: [],
+            holders: new Map(),
+            source: 'acp',
+            command: 'run',
+            title: '',
+            cwd: '',
+            prompt: '',
+        };
+        runs.set(run.id, run);
+        return run;
     }
 
     /**
@@ -248,6 +298,14 @@ export function createHub({
             publish(runId, { type: 'approval.pending', name: request?.name ?? null, category: request?.category ?? null });
             const run = runs.get(runId);
             const owner = run ? sockets.get(run.ownerId) : null;
+            // A run of the bus has an owner: a socket of the client. A run of a session of
+            // the protocol has no socket — its owner is the **listener** of the run: the
+            // agent of the protocol, which asks the client with `session/request_permission`.
+            const listener = run?.ownerId ? null : listeners.get(runId);
+            if (listener) {
+                listener({ type: 'approval', requestId, request: request ?? {} });
+                return;
+            }
             owner?.send(approvalRequestFrame(runId, requestId, request ?? {}));
         });
     }
@@ -598,6 +656,14 @@ export function createHub({
         if (signal?.aborted) return Promise.reject(abortError());
         const run = runs.get(runId);
         if (!run || run.status !== 'running') {
+            // A run of the bus has an owner — a socket of the client. A session of the
+            // Agent Client Protocol has no socket: it is a session, and its tools go
+            // through the same road. So the hub opens a run for it — one without an
+            // owner, and the holder of a tool still runs it.
+            if (typeof openDirectRun === 'function') {
+                const direct = openDirectRun(runId);
+                if (direct) return requestTool(runId, name, args, { signal, timeoutMs });
+            }
             return Promise.reject(new Error('The run is unknown or already finished.'));
         }
         const holderId = run.holders.get(name);
@@ -836,6 +902,57 @@ export function createHub({
         callClientTool,
         waitInput,
         finish,
+        /**
+         * Open a run without an owner: the run of a session of the protocol.
+         * @param {string} runId
+         * @returns {object|null}
+         * @ai.hint pure
+         */
+        openDirectRun,
+        /**
+         * Set the listener of a run without an owner: the agent of the protocol, which
+         * asks the client for the rights.
+         * @param {string} runId
+         * @param {(event: object) => void} listener
+         * @returns {void}
+         * @ai.hint pure
+         */
+        setDirectListener(runId, listener) {
+            const id = String(runId ?? '').trim();
+            if (!id) return;
+            if (typeof listener === 'function') listeners.set(id, listener);
+            else listeners.delete(id);
+        },
+        /**
+         * Answer the approval of a run without an owner.
+         * @param {string} runId
+         * @param {string} requestId
+         * @param {string} decision `yes`, `no`, `always` or `abort`
+         * @returns {boolean} whether the decision was accepted
+         * @ai.hint pure
+         */
+        answerDirectApproval(runId, requestId, decision) {
+            const item = pending.get(String(requestId ?? ''));
+            if (!item || item.kind !== 'approval') return false;
+            if (!DECISIONS.includes(decision)) return false;
+            item.resolve(decision);
+            return true;
+        },
+        /**
+         * Close the run of a session of the protocol.
+         * @param {string} runId
+         * @param {string} status
+         * @param {number} [exitCode]
+         * @returns {void}
+         * @ai.hint pure
+         */
+        closeDirectRun(runId, status = 'completed', exitCode = 0) {
+            const id = String(runId ?? '').trim();
+            listeners.delete(id);
+            const run = runs.get(id);
+            if (!run || run.source !== 'acp') return;
+            finish(run.id, status, exitCode);
+        },
         shutdown,
         runs,
         sockets,

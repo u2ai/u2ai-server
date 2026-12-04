@@ -125,6 +125,11 @@ export function createProfile(raw = {}) {
         ask: raw.ask,
         modes: typeof raw.modes === 'function' ? raw.modes : () => [],
         sessionOptions: typeof raw.sessionOptions === 'function' ? raw.sessionOptions : null,
+        // The link to the client: a system may want to learn, что клиент умеет, и как его
+        // спросить. The link is bound late — the server of the protocol is made after the
+        // profile, and the connection to the client belongs to the server.
+        bindClient: typeof raw.bindClient === 'function' ? raw.bindClient : null,
+        clientCapability: typeof raw.clientCapability === 'function' ? raw.clientCapability : null,
     };
     return Object.freeze(profile);
 }

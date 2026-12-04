@@ -52,6 +52,7 @@ import {
     createAcpHouse,
 } from '../src/acp/house.js';
 import { createServerProfile, SERVER_MODES } from '../src/acp/profile-server.js';
+import { createHub } from '../src/server/u2ai.js';
 import { readFile } from 'node:fs/promises';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -921,38 +922,44 @@ test('the catalogue holds the own tools and the outside ones, without a duplicat
     assert.equal(catalog[1].name, 'webdev__build');
 });
 
-test('the file of the client is read by the client when it gave the file system', async () => {
-    const read = [];
+test('the file of the client is asked of the client when it gave the file system', async () => {
+    const asked = [];
     const answer = await acpCallTool(
         { name: 'read_file', arguments: { path: path.resolve('/tmp/project/a.js') } },
         {
             profile: profileOf(),
             root: path.resolve('/tmp/project'),
             hasCapability: (name) => name === 'fs.readTextFile',
-            readClient: async (request) => {
-                read.push(request);
-                return 'the content';
+            ask: async (method, params) => {
+                asked.push([method, params]);
+                return { content: 'the content' };
             },
         },
     );
     assert.equal(answer.ok, true);
     assert.equal(answer.output, 'the content');
-    assert.equal(read.length, 1);
-    assert.equal(read[0].relative, 'a.js');
+    // The request goes **to** the client: the editor has the unsaved buffer.
+    assert.equal(asked[0][0], 'fs/read_text_file');
+    assert.equal(asked[0][1].path, path.resolve('/tmp/project/a.js'));
 });
 
-test('a file of the client outside the root is refused', async () => {
+test('a file of the client outside the root is refused before the request', async () => {
+    let asked = 0;
     const answer = await acpCallTool(
         { name: 'read_file', arguments: { path: path.resolve('/etc/passwd') } },
         {
             profile: profileOf(),
             root: path.resolve('/tmp/project'),
             hasCapability: (name) => name === 'fs.readTextFile',
-            readClient: async () => 'the content',
+            ask: async () => {
+                asked += 1;
+                return { content: 'the content' };
+            },
         },
     );
     assert.equal(answer.ok, false);
     assert.match(answer.error, /outside/);
+    assert.equal(asked, 0);
 });
 
 test('a client without the file system leaves the file to the system', async () => {
@@ -964,7 +971,7 @@ test('a client without the file system leaves the file to the system', async () 
             }),
             root: path.resolve('/tmp/project'),
             hasCapability: () => false,
-            readClient: async () => 'the content',
+            ask: async () => ({ content: 'the content' }),
         },
     );
     assert.equal(answer.output, 'system read_file');
@@ -992,41 +999,41 @@ test('the tools of the outside are asked before the tools of the system', async 
 /**
  * A server whose client reads and writes the files.
  * @param {object} [options]
- * @returns {{ server: object, read: object[], write: object[] }}
+ * @returns {{ server: object, sent: object[] }}
  */
 function fsServerOf(options = {}) {
-    const read = [];
-    const write = [];
+    const sent = [];
     const server = createAcpServer({
-        profile: profileOf(),
+        profile: profileOf({
+            ask: async ({ onEvent, session }) => {
+                // The turn asks the client for the file — the file system of the client is
+                // на его стороне: агент спрашивает редактор.
+                onEvent({ type: 'text.delta', text: 'working' });
+                return { text: 'done' };
+            },
+            call: async (call) => {
+                // The профиль спрашивает клиента о файле — через `ask`, который даёт ход.
+                if (call.name === 'read_file') {
+                    const asked = globalThis.__acpAsked ?? [];
+                    globalThis.__acpAsked = asked;
+                    asked.push(call.arguments);
+                }
+                return { ok: true, output: 'the content of the file', summary: 'read', changes: [] };
+            },
+        }),
         sessions: createSessionStore({ cwd: path.resolve('/tmp/project') }),
         turn: runAcpTurn,
-        readClientFile: async (request) => {
-            read.push(request);
-            return { content: 'the content of the file' };
-        },
-        writeClientFile: async (request) => {
-            write.push(request);
-            return {};
-        },
         ...options,
     });
-    return { server, read, write };
+    server.setTransport((message) => sent.push(message));
+    return { server, sent };
 }
 
-test('the client without the file system is not asked for it', async () => {
+test('the file system of the client is asked by the agent, not sent to it', async () => {
+    // По спецификации `fs/read_text_file` — это метод **клиента**: агент спрашивает
+    // редактор, и редактор отвечает. Значит, пришедший от клиента такой метод —
+    // не наше дело: сервер не должен на него отвечать как на свой.
     const { server } = fsServerOf();
-    const answer = await server.handle({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'fs/read_text_file',
-        params: { sessionId: 'sess_x', path: path.resolve('/tmp/project/a.js') },
-    });
-    assert.equal(answer.error.code, ACP_ERROR.methodNotFound);
-});
-
-test('the file of the client is read by the client', async () => {
-    const { server, read } = fsServerOf();
     await server.handle({
         jsonrpc: '2.0',
         id: 1,
@@ -1040,68 +1047,80 @@ test('the file of the client is read by the client', async () => {
         method: 'fs/read_text_file',
         params: { sessionId: session.sessionId, path: path.resolve('/tmp/project/a.js') },
     });
-    assert.equal(answer.result.content, 'the content of the file');
-    assert.equal(read.length, 1);
-    assert.equal(read[0].relative, 'a.js');
-});
-
-test('the file of the client outside the root is refused', async () => {
-    const { server, read } = fsServerOf();
-    await server.handle({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true } } },
-    });
-    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
-    const answer = await server.handle({
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'fs/read_text_file',
-        params: { sessionId: session.sessionId, path: path.resolve('/etc/passwd') },
-    });
-    assert.equal(answer.error.code, ACP_ERROR.invalidParams);
-    assert.equal(read.length, 0);
-});
-
-test('the file is written by the client', async () => {
-    const { server, write } = fsServerOf();
-    await server.handle({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: { protocolVersion: 1, clientCapabilities: { fs: { writeTextFile: true } } },
-    });
-    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
-    const answer = await server.handle({
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'fs/write_text_file',
-        params: { sessionId: session.sessionId, path: path.resolve('/tmp/project/b.js'), content: 'the code' },
-    });
-    assert.deepEqual(answer.result, {});
-    assert.equal(write.length, 1);
-    assert.equal(write[0].relative, 'b.js');
-    assert.equal(write[0].content, 'the code');
-});
-
-test('a client that may read may not write', async () => {
-    const { server, write } = fsServerOf();
-    await server.handle({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: true } } },
-    });
-    const session = await server.sessions.create({ cwd: path.resolve('/tmp/project') });
-    const answer = await server.handle({
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'fs/write_text_file',
-        params: { sessionId: session.sessionId, path: path.resolve('/tmp/project/b.js'), content: 'x' },
-    });
     assert.equal(answer.error.code, ACP_ERROR.methodNotFound);
-    assert.equal(write.length, 0);
+});
+
+test('the profile of the server asks the client for the file', async () => {
+    // The профиль сервера знает, что файл клиента — его: спрашивает клиента, а не диск.
+    const asked = [];
+    const profile = createServerProfile({
+        config: null,
+        hub: null,
+        root: path.resolve('/tmp/project'),
+    });
+    profile.bindClient({
+        ask: async (method, params) => {
+            asked.push([method, params]);
+            return { content: 'the content of the file' };
+        },
+        hasCapability: (name) => name === 'fs.readTextFile',
+    });
+    const answer = await profile.call(
+        { name: 'read_file', arguments: { path: path.resolve('/tmp/project/a.js') } },
+        { root: path.resolve('/tmp/project') },
+    );
+    assert.equal(answer.ok, true);
+    assert.equal(answer.output, 'the content of the file');
+    assert.equal(asked[0][0], 'fs/read_text_file');
+    assert.equal(asked[0][1].path, path.resolve('/tmp/project/a.js'));
+});
+
+// --- the bugs of the road ------------------------------------------------------------------------
+
+test('the answer of the client to a request of the agent is read', async () => {
+    // The answer of the client приходит **без метода**: у неё есть только id. Так она
+    // и разбирается — а не как обычный метод.
+    const { server } = serverOf();
+    const pending = server.ask('session/request_permission', { sessionId: 'sess_x' });
+    await wait(60);
+    const item = [...server.pending().values()][0];
+    assert.ok(item, 'the request of the agent must wait for an answer');
+    const resolved = server.resolve({
+        jsonrpc: '2.0',
+        id: 'acp-1',
+        result: { outcome: { outcome: 'selected', optionId: 'allow-once' } },
+    });
+    assert.equal(resolved, true);
+    const answer = await pending;
+    assert.equal(answer.outcome.optionId, 'allow-once');
+});
+
+test('a session of the protocol gets a run of the bus', async () => {
+    // A session of the protocol не имеет сокета-владельца, но её инструменты идут
+    // через шину — и для этого нужен прогон.
+    const hub = createHub({ token: 't' });
+    const run = hub.openDirectRun('sess_abc');
+    assert.ok(run);
+    assert.equal(run.ownerId, null);
+    assert.equal(run.status, 'running');
+    // The run of the session закрывается вместе с ней.
+    hub.closeDirectRun('sess_abc', 'completed', 0);
+    assert.equal(hub.runs.has('sess_abc'), false);
+});
+
+test('the rights of a session of the protocol go through the listener of the run', async () => {
+    const hub = createHub({ token: 't' });
+    hub.openDirectRun('sess_abc');
+    const asked = [];
+    hub.setDirectListener('sess_abc', (event) => asked.push(event));
+    const decision = hub.requestApproval('sess_abc', { name: 'write_file', category: 'write' });
+    await wait(60);
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].type, 'approval');
+    assert.equal(asked[0].request.name, 'write_file');
+    // The answer of the client releases the wait.
+    assert.equal(hub.answerDirectApproval('sess_abc', asked[0].requestId, 'yes'), true);
+    assert.equal(await decision, 'yes');
 });
 
 // --- the MCP servers of the client ----------------------------------------------------------------
