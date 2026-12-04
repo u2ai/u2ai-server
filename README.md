@@ -638,6 +638,34 @@ startAcpStdio({ server });
 The same protocol serves `ai-webdev acp` and `ai-image acp`: their profiles carry their
 own tools.
 
+### The pictures
+
+The house sees pictures. There are three ways for one to reach the model, and all three
+end the same way: as an **image part of the request**, not as a wall of base64 in the
+text.
+
+| Where the picture comes from | How it reaches the model |
+|---|---|
+| The editor | the block `{ "type": "image", "mimeType": "image/png", "data": "…" }` of `session/prompt` — the agent turns it into an image part |
+| A tool | the answer of the tool carries a **data URL** — the house cuts the payload out of the text and gives it as an image |
+| The project | the tool `view_image` looks at a picture of the project and answers with its bytes as a data URL |
+
+The type of a picture is taken from the **bytes**, not from the name of the file: a
+`.png` that holds a jpeg is a jpeg, and a picture that came as
+`application/octet-stream` is still a picture.
+
+And the model is told about it. The house gives it three rules: a data URL in the input
+is a picture and it is already seen; to look at a picture of the project, ask for its
+bytes as a data URL; and the user **does not have to attach** a picture for the model to
+see it — if the picture is on the disk, its data URL is enough.
+
+So the command of the house for the bytes is one line:
+
+```bash
+ai-image b64 logo.png
+# → data:image/png;base64,iVBORw0KGgo…
+```
+
 ---
 
 ## The Agent Skills
