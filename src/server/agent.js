@@ -35,6 +35,7 @@ import { signRun } from './publish.js';
 import { resolveModelRef } from '../model/refs.js';
 import { buildSkillInstructions, discoverSkills, skillsDirectory } from '../agent/skills.js';
 import { SERVER_SUBAGENT_NAMES, subagentNote, createSubagentSpawner } from '../agent/subagent.js';
+import { VISION_INSTRUCTIONS } from '../shared/vision.js';
 
 /** The commands the agent of the bus answers. */
 export const AGENT_COMMANDS = Object.freeze(['ask', 'run', 'chat']);
@@ -43,6 +44,7 @@ export const AGENT_COMMANDS = Object.freeze(['ask', 'run', 'chat']);
 export const AGENT_INSTRUCTIONS = [
     'You are the assistant of a code editor. Answer in the language of the question.',
     'Be exact and short. Do not describe what you are about to do — do it.',
+    VISION_INSTRUCTIONS,
 ].join(' ');
 
 /** The words the model is given when the client asks for the work. */
@@ -50,12 +52,14 @@ const RUN_INSTRUCTIONS = [
     'You are the agent of a code editor. Do the work the client asks for.',
     'Use the tools of the catalog: read before you write, and change one thing at a time.',
     'When the work is done, answer with a short report of what you changed.',
+    VISION_INSTRUCTIONS,
 ].join(' ');
 
 /** The words of the chat: the model keeps the thread of the conversation. */
 const CHAT_INSTRUCTIONS = [
     'You are the assistant of a code editor. You are in a chat: keep the thread of the conversation.',
     'Answer in the language of the question, and be exact.',
+    VISION_INSTRUCTIONS,
 ].join(' ');
 
 /**
@@ -404,7 +408,16 @@ export function createServerAgent({
             prompt: asked,
             approve: 'ask',
         };
-        const input = [{ role: 'user', content: [textPart(asked)] }];
+        // **The parts of the prompt** — the pictures and the files that came with it. The
+        // client of the protocol sends them beside the words, and the model must see
+        // them: a picture stays a picture, and it does not become a wall of base64 in
+        // the text.
+        const parts = Array.isArray(request.parts) ? request.parts : [];
+        const content = [textPart(asked)];
+        for (const part of parts) {
+            if (part && typeof part === 'object') content.push(part);
+        }
+        const input = [{ role: 'user', content }];
         const tools = Array.isArray(request.tools) && request.tools.length
             ? request.tools
             : toolsOfRun(config, frame);

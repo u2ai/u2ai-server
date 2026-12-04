@@ -23,7 +23,8 @@
  * @usedBy acp/server, acp/turn, acp/tools, acp/permissions, acp/session
  * @exports ACP_PROTOCOL_VERSION, ACP_ERROR, ACP_METHODS, ACP_SESSION_UPDATES, ACP_TOOL_KINDS,
  *          ACP_STOP_REASONS, ACP_PERMISSION_KINDS, ACP_MODE_KINDS, acpKindOf, acpStopReasonOf,
- *          acpPermissionKind, acpText, acpContentBlock, acpToolCallContent
+ *          acpPermissionKind, acpText, acpContentBlock, acpToolCallContent, acpInputPart,
+ *          acpInputParts
  * @ai.tags acp, protocol, jsonrpc
  * @ai.hint pure
  */
@@ -317,4 +318,150 @@ export function acpContentBlock(block) {
  */
 export function acpToolCallContent(text) {
     return { type: 'content', content: acpText(text) };
+}
+
+/**
+ * The bytes of a block, when the block carries them.
+ *
+ * The data of a block of the protocol is base64. The house checks it before it trusts
+ * it: a client that sends a picture that is not a picture must not break the request —
+ * the turn goes on without the picture, and the words of the prompt say what was there.
+ *
+ * @param {string} data the base64 of the block
+ * @returns {Buffer|null} the bytes, or null when the data is not base64
+ * @ai.hint pure
+ */
+function acpBytes(data) {
+    const text = String(data ?? '').replace(/\s+/g, '');
+    if (!text) return null;
+    let bytes = null;
+    try {
+        bytes = Buffer.from(text, 'base64');
+    } catch {
+        return null;
+    }
+    if (!bytes.length) return null;
+    // The base64 must survive the round trip: otherwise the payload is not base64 at
+    // all, and a picture made of such bytes is not a picture.
+    const round = bytes.toString('base64').replace(/=+$/, '');
+    if (round !== text.replace(/=+$/, '')) return null;
+    return bytes;
+}
+
+/**
+ * The type of the bytes, by the bytes.
+ *
+ * The claim of the client is a claim; the bytes are the fact. So the type is checked by
+ * the signature, and the claim of the client is the fallback.
+ *
+ * @param {Buffer} bytes
+ * @param {string} claimed the type the client named
+ * @returns {string}
+ * @ai.hint pure
+ */
+function acpMimeOf(bytes, claimed) {
+    const first = bytes.subarray(0, 12);
+    if (first.length >= 8
+        && first[0] === 0x89 && first[1] === 0x50 && first[2] === 0x4e && first[3] === 0x47) {
+        return 'image/png';
+    }
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+        return 'image/jpeg';
+    }
+    if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+        return 'image/gif';
+    }
+    if (bytes.length >= 12 && first[0] === 0x52 && first[1] === 0x49 && first[2] === 0x46
+        && first[3] === 0x46 && first[8] === 0x57 && first[9] === 0x45) {
+        return 'image/webp';
+    }
+    if (bytes.length >= 4 && bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
+    if (bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44) {
+        return 'application/pdf';
+    }
+    return claimed || 'application/octet-stream';
+}
+
+/**
+ * A block of the prompt as a part of the request of the model.
+ *
+ * The protocol and the model speak different languages. The protocol says:
+ *
+ * ```json
+ * { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo…" }
+ * ```
+ *
+ * The model wants:
+ *
+ * ```js
+ * { type: 'input_image', image_url: 'data:image/png;base64,iVBORw0KGgo…' }
+ * ```
+ *
+ * This function is the **bridge**: the block of the client becomes the part that the
+ * model sees. A picture stays a picture — it does not become a wall of base64 in the
+ * text of the prompt.
+ *
+ * @param {object} block the block of the prompt
+ * @returns {object|null} the part of the request, or null when the block carries nothing
+ * @exports
+ * @ai.hint pure
+ */
+export function acpInputPart(block) {
+    if (!isRecord(block)) return null;
+    const kind = String(block.type ?? 'text');
+    if (kind === 'text') {
+        const text = String(block.text ?? '');
+        return text ? { type: 'input_text', text } : null;
+    }
+    if (kind === 'image') {
+        const bytes = acpBytes(block.data);
+        if (!bytes) return null;
+        const claimed = String(block.mimeType ?? block.mime ?? 'image/png').toLowerCase();
+        // The claim of the client — и байты. The bytes win: a picture that came as
+        // `application/octet-stream` is a picture.
+        const mime = acpMimeOf(bytes, claimed);
+        return { type: 'input_image', image_url: `data:${mime};base64,${bytes.toString('base64')}` };
+    }
+    if (kind === 'resource') {
+        const resource = isRecord(block.resource) ? block.resource : {};
+        const mimeType = String(resource.mimeType ?? block.mimeType ?? 'text/plain').toLowerCase();
+        const name = String(resource.uri ?? block.uri ?? '').split('/').pop() || 'resource';
+        if (typeof resource.text === 'string') {
+            return { type: 'input_text', text: resource.text };
+        }
+        const bytes = acpBytes(resource.blob);
+        if (!bytes) return null;
+        if (mimeType.startsWith('image/')) {
+            return { type: 'input_image', image_url: `data:${mimeType};base64,${bytes.toString('base64')}` };
+        }
+        return { type: 'input_file', filename: name, file_data: bytes.toString('base64') };
+    }
+    // A resource link и всё, чего протокол не знает: это **слова**, а не байты. The
+    // model reads them as text — и это честнее, чем молча выбросить.
+    if (kind === 'resource_link') {
+        return { type: 'input_text', text: `[resource linked: ${String(block.name ?? block.uri ?? '')}]` };
+    }
+    const text = String(block.text ?? '');
+    return text ? { type: 'input_text', text } : null;
+}
+
+/**
+ * The blocks of the prompt as the parts of the request.
+ *
+ * The blocks that carry nothing — a picture of broken bytes, an empty text — are
+ * dropped: the request goes on without them, and the words of the prompt say what was
+ * there.
+ *
+ * @param {object[]} blocks the blocks of the prompt
+ * @returns {object[]} the parts of the request
+ * @exports
+ * @ai.hint pure
+ */
+export function acpInputParts(blocks) {
+    const out = [];
+    for (const block of Array.isArray(blocks) ? blocks : []) {
+        const part = acpInputPart(block);
+        if (part) out.push(part);
+    }
+    return out;
 }

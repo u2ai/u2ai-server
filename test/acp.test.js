@@ -19,6 +19,8 @@ import {
     ACP_PROTOCOL_VERSION,
     ACP_SUPPORTED_VERSIONS,
     acpContentBlock,
+    acpInputPart,
+    acpInputParts,
     acpKindOf,
     acpPermissionKind,
     acpStopReasonOf,
@@ -460,6 +462,79 @@ test('the text of a prompt keeps the words and names the rest', () => {
     assert.match(text, /picture attached: image\/png/);
     assert.match(text, /resource attached: file:\/\/\/a\.js/);
     assert.equal(parts.length, 3);
+});
+
+test('the parts of a prompt are in the form of the model, not of the protocol', () => {
+    const { parts } = acpPromptText([
+        { type: 'text', text: 'do it' },
+        { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+        { type: 'resource', resource: { uri: 'file:///a.js', mimeType: 'text/javascript', text: 'x' } },
+    ]);
+    // The текст — `input_text`, картинка — `input_image` с data URL.
+    assert.equal(parts[0].type, 'input_text');
+    assert.equal(parts[0].text, 'do it');
+    assert.equal(parts[1].type, 'input_image');
+    assert.match(parts[1].image_url, /^data:image\/png;base64,/);
+    // The ресурс с текстом — тоже текст.
+    assert.equal(parts[2].type, 'input_text');
+    assert.equal(parts[2].text, 'x');
+});
+
+test('a picture of the prompt becomes a picture of the request', () => {
+    const part = acpInputPart({ type: 'image', mimeType: 'image/png', data: 'AAAA' });
+    assert.equal(part.type, 'input_image');
+    assert.match(part.image_url, /^data:image\/png;base64,AAAA$/);
+});
+
+test('the type of the picture is taken from the bytes, not from the claim of the client', () => {
+    // The клиент говорит «png», а байты — jpeg. The bytes win.
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(9)]).toString('base64');
+    const part = acpInputPart({ type: 'image', mimeType: 'image/png', data: jpeg });
+    assert.match(part.image_url, /^data:image\/jpeg;base64,/);
+});
+
+test('a picture of broken bytes does not break the turn', () => {
+    // The данные не base64: ход идёт дальше, картинки нет.
+    assert.equal(acpInputPart({ type: 'image', mimeType: 'image/png', data: 'not base64!!' }), null);
+    assert.equal(acpInputPart({ type: 'image', mimeType: 'image/png', data: '' }), null);
+    assert.equal(acpInputPart(null), null);
+    assert.equal(acpInputPart({ type: 'text', text: '' }), null);
+});
+
+test('a resource with bytes becomes a file of the request', () => {
+    const part = acpInputPart({
+        type: 'resource',
+        resource: { uri: 'file:///docs/a.pdf', mimeType: 'application/pdf', blob: 'JVBERi0=' },
+    });
+    assert.equal(part.type, 'input_file');
+    assert.equal(part.filename, 'a.pdf');
+    assert.equal(part.file_data, 'JVBERi0=');
+});
+
+test('a resource with an image becomes a picture of the request', () => {
+    const part = acpInputPart({
+        type: 'resource',
+        resource: { uri: 'file:///a.png', mimeType: 'image/png', blob: 'AAAA' },
+    });
+    assert.equal(part.type, 'input_image');
+    assert.match(part.image_url, /^data:image\/png;base64,/);
+});
+
+test('a resource link becomes words, because it carries no bytes', () => {
+    const part = acpInputPart({ type: 'resource_link', uri: 'file:///a.md', name: 'a.md' });
+    assert.equal(part.type, 'input_text');
+    assert.match(part.text, /a\.md/);
+});
+
+test('the parts of the prompt keep their order and drop the empty ones', () => {
+    const parts = acpInputParts([
+        { type: 'text', text: 'first' },
+        { type: 'text', text: '' },
+        { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+    ]);
+    assert.equal(parts.length, 2);
+    assert.equal(parts[0].text, 'first');
+    assert.equal(parts[1].type, 'input_image');
 });
 
 test('the id of a message is never the same twice', () => {

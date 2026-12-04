@@ -40,6 +40,7 @@
 import {
     ACP_METHODS,
     acpContentBlock,
+    acpInputParts,
     acpKindOf,
     acpStopReasonOf,
     acpText,
@@ -75,6 +76,11 @@ export function acpMessageId(prefix = 'msg') {
  * prompt names it, and the blocks themselves travel beside the text as `parts`: the
  * system decides what to do with them.
  *
+ * The `parts` are in the **form of the model**: a picture is `input_image` with a data
+ * URL, a text is `input_text`. The protocol and the model speak different languages,
+ * and the bridge between them lives in `acp/protocol.js` — здесь только слова и
+ * части.
+ *
  * @param {object[]} prompt the blocks of the prompt
  * @returns {{ text: string, parts: object[] }}
  * @exports
@@ -82,12 +88,11 @@ export function acpMessageId(prefix = 'msg') {
  */
 export function acpPromptText(prompt) {
     const blocks = Array.isArray(prompt) ? prompt : [];
-    const parts = [];
+    const parts = acpInputParts(blocks);
     const words = [];
     for (const block of blocks) {
         const normalized = acpContentBlock(block);
         if (!normalized) continue;
-        parts.push(normalized);
         if (normalized.type === 'text') {
             if (normalized.text.trim()) words.push(normalized.text);
             continue;
