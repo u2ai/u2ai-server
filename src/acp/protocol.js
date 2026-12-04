@@ -22,9 +22,9 @@
  * @depends nothing
  * @usedBy acp/server, acp/turn, acp/tools, acp/permissions, acp/session
  * @exports ACP_PROTOCOL_VERSION, ACP_ERROR, ACP_METHODS, ACP_SESSION_UPDATES, ACP_TOOL_KINDS,
- *          ACP_STOP_REASONS, ACP_PERMISSION_KINDS, ACP_MODE_KINDS, acpKindOf, acpStopReasonOf,
- *          acpPermissionKind, acpText, acpContentBlock, acpToolCallContent, acpInputPart,
- *          acpInputParts, acpReplayContent
+ *          ACP_STOP_REASONS, ACP_PERMISSION_KINDS, ACP_MODE_KINDS, ACP_COMMANDS, acpKindOf,
+ *          acpStopReasonOf, acpPermissionKind, acpText, acpContentBlock, acpToolCallContent,
+ *          acpInputPart, acpInputParts, acpReplayContent, acpCommandOf
  * @ai.tags acp, protocol, jsonrpc
  * @ai.hint pure
  */
@@ -190,6 +190,71 @@ export const ACP_PERMISSION_KINDS = Object.freeze([
  * its modes after the roles it has.
  */
 export const ACP_MODE_KINDS = Object.freeze(['ask', 'plan', 'code', 'auto', 'chat']);
+
+/**
+ * The commands of the house: the words the user types with a slash.
+ *
+ *   The protocol lets the agent tell the client what commands it knows
+ *   (`available_commands_update`), and the client shows them to the user. A command
+ *   comes as an ordinary prompt — the text of it, with the slash.
+ *
+ *   The commands of the house are the ones the house really has:
+ *
+ *   | Команда | Что делает |
+ *   |---|---|
+ *   | `help` | что умеет агент и какие у него команды |
+ *   | `modes` | какие есть режимы работы |
+ *   | `tools` | какие есть инструменты |
+ *   | `status` | что агент сделал в этой сессии |
+ *
+ * @type {ReadonlyArray<Readonly<{ name: string, description: string, input?: object }>>}
+ * @exports
+ */
+export const ACP_COMMANDS = Object.freeze([
+    Object.freeze({
+        name: 'help',
+        description: 'What the agent can do, and what commands it knows.',
+        input: Object.freeze({ hint: 'what to explain' }),
+    }),
+    Object.freeze({
+        name: 'modes',
+        description: 'The modes of the work: code, auto, ask, plan, chat.',
+    }),
+    Object.freeze({
+        name: 'tools',
+        description: 'The tools of the catalog.',
+    }),
+    Object.freeze({
+        name: 'status',
+        description: 'What the agent has done in this session.',
+    }),
+]);
+
+/**
+ * The command of a prompt, if the prompt is a command.
+ *
+ * A command is a text that starts with a slash and a name the house knows. Everything
+ * after the name is the argument of the command — and it may be empty.
+ *
+ * @param {string} text the text of the prompt
+ * @returns {{ name: string, argument: string }|null} the command, or null
+ * @exports
+ * @ai.hint pure
+ */
+export function acpCommandOf(text) {
+    const body = String(text ?? '').trim();
+    if (!body.startsWith('/')) return null;
+    const head = body.slice(1);
+    const space = head.search(/\s/);
+    const name = (space < 0 ? head : head.slice(0, space)).trim().toLowerCase();
+    if (!name) return null;
+    const known = ACP_COMMANDS.some((command) => command.name === name);
+    if (!known) return null;
+    return {
+        name,
+        argument: space < 0 ? '' : head.slice(space + 1).trim(),
+    };
+}
 
 /**
  * The kind of a tool call by the category of the tool.

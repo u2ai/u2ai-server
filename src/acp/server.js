@@ -35,10 +35,12 @@
  */
 
 import {
+    ACP_COMMANDS,
     ACP_ERROR,
     ACP_METHODS,
     ACP_PROTOCOL_VERSION,
     ACP_SUPPORTED_VERSIONS,
+    acpCommandOf,
     acpKindOf,
     acpPermissionKind,
     acpReplayContent,
@@ -371,6 +373,11 @@ export function createAcpServer({
             }
             // The modes of the session are the modes of its system: the store knows them.
             const modes = modesOf(answer.modes);
+            // The команды системы: клиент показывает их пользователю.
+            notify(answer.sessionId, {
+                sessionUpdate: 'available_commands_update',
+                availableCommands: commandsOf(),
+            });
             return resultOf(id, {
                 sessionId: answer.sessionId,
                 ...(modes.availableModes.length ? { modes } : {}),
@@ -489,6 +496,17 @@ export function createAcpServer({
                     notify(sessionId, { sessionUpdate: 'session_info_update', title });
                 }
             }
+            // **The команда.** A prompt that starts with a slash and a name the house
+            // knows is a command, and the house answers it itself: the model is not
+            // called for a list of the tools.
+            const command = acpCommandOf(promptTextOf(prompt));
+            if (command) {
+                const answer = await runCommand({
+                    session: known,
+                    command,
+                });
+                if (answer !== null) return resultOf(id, answer);
+            }
             const answer = await runTurn({
                 session: known,
                 prompt,
@@ -498,6 +516,74 @@ export function createAcpServer({
         }
 
         return errorOf(id ?? null, ACP_ERROR.methodNotFound, `There is no method named ${method}.`);
+    };
+
+    /**
+     * The commands of the system: what the client shows to the user.
+     *
+     * The system may have its own commands — the profile knows them. The house has its
+     * own too, and the two are joined.
+     *
+     * @returns {object[]}
+     * @ai.hint pure
+     */
+    const commandsOf = () => {
+        const own = typeof profile.commands === 'function' ? profile.commands() : [];
+        const list = Array.isArray(own) ? own.filter(isRecord) : [];
+        const names = new Set(list.map((item) => String(item.name ?? '')));
+        const house = ACP_COMMANDS
+            .filter((command) => !names.has(command.name))
+            .map((command) => ({ ...command }));
+        return [...list, ...house];
+    };
+
+    /**
+     * The answer of a command.
+     *
+     * A command is answered by the house itself: the model is not called for a list of
+     * the tools. So the answer is a text of the agent, and the turn ends right away.
+     *
+     * @param {{ session: object, command: { name: string, argument: string } }} request
+     * @returns {Promise<object|null>} the answer, or null when the command is not known
+     * @ai.hint io
+     */
+    const runCommand = async ({ session, command }) => {
+        const name = String(command?.name ?? '');
+        let text = '';
+        if (name === 'help') {
+            const list = commandsOf()
+                .map((item) => `- /${item.name} — ${item.description ?? ''}`)
+                .join('\n');
+            text = `The commands of the agent:\n${list}`;
+        } else if (name === 'modes') {
+            const modes = Array.isArray(session?.modes) ? session.modes : [];
+            const list = modes
+                .map((item) => `- ${item.id}: ${item.description ?? item.name ?? ''}`)
+                .join('\n');
+            text = `The modes of the work:\n${list}`;
+        } else if (name === 'tools') {
+            const list = await profile.tools({ session });
+            const names = list.map((item) => `- ${item.name}`).join('\n');
+            text = `The tools of the catalog:\n${names}`;
+        } else if (name === 'status') {
+            const changes = Array.isArray(session?.changes) ? session.changes : [];
+            text = [
+                `The session: ${session?.sessionId ?? ''}`,
+                `The working directory: ${session?.cwd ?? ''}`,
+                `The files it changed: ${changes.length}`,
+            ].join('\n');
+        } else {
+            // The команда не наша: пусть её разбирает система.
+            return null;
+        }
+        // The ответ команды — это слова агента: клиент показывает их как ответ.
+        const messageId = acpMessageId('msg_agent');
+        notify(session.sessionId, {
+            sessionUpdate: 'agent_message_chunk',
+            messageId,
+            content: acpText(text),
+        });
+        return { stopReason: 'end_turn' };
     };
 
     /**

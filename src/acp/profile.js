@@ -47,7 +47,7 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
  */
 export const PROFILE_FIELDS = Object.freeze({
     required: Object.freeze(['name', 'tools', 'call', 'ask']),
-    optional: Object.freeze(['title', 'version', 'modes', 'sessionOptions']),
+    optional: Object.freeze(['title', 'version', 'modes', 'sessionOptions', 'commands']),
 });
 
 /**
@@ -125,6 +125,9 @@ export function createProfile(raw = {}) {
         ask: raw.ask,
         modes: typeof raw.modes === 'function' ? raw.modes : () => [],
         sessionOptions: typeof raw.sessionOptions === 'function' ? raw.sessionOptions : null,
+        // The команды системы: клиент показывает их пользователю. The house has its
+        // own commands too, and the two are joined.
+        commands: typeof raw.commands === 'function' ? raw.commands : () => [],
         // The link to the client: a system may want to learn, что клиент умеет, и как его
         // спросить. The link is bound late — the server of the protocol is made after the
         // profile, and the connection to the client belongs to the server.
