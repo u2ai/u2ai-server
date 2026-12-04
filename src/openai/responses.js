@@ -12,7 +12,7 @@
  */
 
 import { ApiError } from './http.js';
-import { assetPart, scrubDataUrls, scrubItems } from '../shared/data-urls.js';
+import { MAX_ASSET_BYTES, assetPart, scrubDataUrls, scrubItems } from '../shared/data-urls.js';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const textOf = (value) => (typeof value === 'string' ? value : '');
@@ -119,7 +119,7 @@ export function buildResponsesBody({
     // what they are: a picture goes as a picture, a file goes as a file. The model sees the
     // same thing, and the text does not carry a wall of base64.
     if (Array.isArray(input)) {
-        const scrubbed = scrubItems(input);
+        const scrubbed = scrubItems(input, { maxAssetBytes: MAX_ASSET_BYTES });
         body.input = scrubbed.items;
         const assets = scrubbed.assets.map((asset) => assetPart(asset)).filter(Boolean);
         if (assets.length) {
@@ -136,7 +136,7 @@ export function buildResponsesBody({
         }
     } else {
         const content = [];
-        const scrubbed = scrubDataUrls(textOf(input));
+        const scrubbed = scrubDataUrls(textOf(input), { maxAssetBytes: MAX_ASSET_BYTES });
         if (scrubbed.text.trim()) content.push(textPart(scrubbed.text));
         for (const part of scrubbed.assets.map((asset) => assetPart(asset)).filter(Boolean)) {
             content.push(part);

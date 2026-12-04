@@ -37,8 +37,21 @@ import { createHash } from 'node:crypto';
  */
 export const DATA_URL_PATTERN = /data:([a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]+)?((?:;(?!base64\b)[\w.-]+(?:=[^;,]*)?)*)(;base64)?,([^\s"'`<>)\]}]{1,})/gi;
 
-/** The extensions of the files by their type. */
-const EXTENSIONS = Object.freeze({
+/**
+ * The biggest asset that goes into the request as it is.
+ *
+ *   One picture of two megabytes is half of the context — and the model does not need
+ *   that much of it. So an asset over the limit is replaced by a note with its name and
+ *   its size, and the model is told what it was.
+ *
+ *   The limit is generous: a big screenshot still goes in whole.
+ *
+ * @type {number}
+ * @exports
+ */
+export const MAX_ASSET_BYTES = 4 * 1024 * 1024;
+
+/** The extensions of the files by their type. */const EXTENSIONS = Object.freeze({
     'image/png': 'png',
     'image/jpeg': 'jpg',
     'image/webp': 'webp',
@@ -347,7 +360,7 @@ export function sniffType(bytes, declared = '') {
  * @exports
  * @ai.hint pure
  */
-export function scrubDataUrls(text, { minLength = 0, seen = null } = {}) {
+export function scrubDataUrls(text, { minLength = 0, seen = null, maxAssetBytes = 0 } = {}) {
     const body = String(text ?? '');
     if (!body.includes('data:')) return { text: body, assets: [] };
     const assets = [];
@@ -392,6 +405,14 @@ export function scrubDataUrls(text, { minLength = 0, seen = null } = {}) {
         // short note: the model knows the thing was there and that it was skipped.
         if (isNoise(claimed, bytes)) {
             return noiseNote({ mime: claimed, bytes: bytes.length });
+        }
+        // **The слишком большой актив.** One picture of two megabytes is half of the
+        // context — and the model does not need that much of it. So the asset is replaced
+        // by a note with its name and its size, and the model is told what it was.
+        const limit = Number(maxAssetBytes) || 0;
+        if (limit > 0 && bytes.length > limit) {
+            return `[${sniffed.kind === 'image' ? 'picture' : 'file'} omitted: ${sniffed.mime}, `
+                + `${sayBytes(bytes.length)} is over the limit of ${sayBytes(limit)}]`;
         }
         // The одинаковые байты — одна картинка. The второй упоминание — ссылка.
         const key = createHash('sha256').update(bytes).digest('hex');
@@ -467,7 +488,7 @@ export function assetPart(asset) {
  * @exports
  * @ai.hint pure
  */
-export function scrubItems(items, { minLength = 0 } = {}) {
+export function scrubItems(items, { minLength = 0, maxAssetBytes = 0 } = {}) {
     const assets = [];
     const out = [];
     // The карта одинаковых — общая для всех элементов: одна картинка в двух ответах
@@ -476,7 +497,7 @@ export function scrubItems(items, { minLength = 0 } = {}) {
     // имя `data-1.png`.
     const seen = new Map();
     const take = (text) => {
-        const scrubbed = scrubDataUrls(text, { minLength, seen });
+        const scrubbed = scrubDataUrls(text, { minLength, seen, maxAssetBytes });
         for (const asset of scrubbed.assets) assets.push(asset);
         return scrubbed.text;
     };

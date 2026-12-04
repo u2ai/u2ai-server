@@ -257,6 +257,24 @@ test('the picture is never noise', () => {
     assert.equal(assets[0].kind, 'image');
 });
 
+test('the asset over the limit is replaced by a note', () => {
+    // One picture of two megabytes is half of the context — and the model does not need
+    // that much of it.
+    const big = `data:image/png;base64,${Buffer.alloc(64 * 1024, 0x41).toString('base64')}`;
+    const { text, assets } = scrubDataUrls(`the picture: ${big}`, { maxAssetBytes: 1024 });
+    assert.equal(assets.length, 0);
+    assert.match(text, /omitted/);
+    assert.match(text, /over the limit/);
+    // The base64 в тексте не осталось.
+    assert.ok(!text.includes('base64,'));
+});
+
+test('the small asset goes in whole', () => {
+    const { assets } = scrubDataUrls(PNG, { maxAssetBytes: 1024 * 1024 });
+    assert.equal(assets.length, 1);
+    assert.equal(assets[0].kind, 'image');
+});
+
 test('the request carries the picture as a part and not as text', () => {
     const body = buildResponsesBody({
         model: 'test',
