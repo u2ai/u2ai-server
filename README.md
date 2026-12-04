@@ -613,6 +613,49 @@ The extension shows the traffic of the protocol in the channel **ACP Traffic**, 
 of the service in the channel **ACP Client**. When something does not show up, those two
 channels say where the conversation stopped.
 
+### The session comes back from the disk
+
+A conversation of the house is worth more than the process that had it. So the exchanges
+go into the law of the project — `.ai/tmp/<session-id>/history.jsonl`, one line per
+exchange — and the session comes back:
+
+| Method | What it does |
+|---|---|
+| `session/load` | brings the session back **and replays the history** to the client: the words of the user as `user_message_chunk`, the words of the agent as `agent_message_chunk`, the pictures as pictures |
+| `session/resume` | brings the session back **without** the replay: the client continues the conversation |
+
+So an editor may be closed and opened again, and the conversation is there. The agent
+announces `loadSession: true` and the capability `sessionCapabilities.resume`.
+
+### The steering: the words of the operator
+
+The client may send a `session/prompt` **without an id** — that is a notification, and it
+carries the words of the operator. The agent is busy, the user sees it busy, and the user
+wants to say something: the words wait in the session and the agent takes them between the
+turns, as the words of the user.
+
+```jsonc
+// while the agent is working:
+{ "jsonrpc": "2.0", "method": "session/prompt",
+  "params": { "sessionId": "sess_…", "prompt": [{ "type": "text", "text": "and do not touch the config" }] } }
+```
+
+### The commands
+
+The agent tells the client what commands it knows (`available_commands_update`), and the
+client shows them to the user. A command comes as an ordinary prompt — the text of it,
+with the slash:
+
+| Command | What it does |
+|---|---|
+| `/help` | what the agent can do, and what commands it knows |
+| `/modes` | the modes of the work |
+| `/tools` | the tools of the catalog |
+| `/status` | what the agent has done in this session |
+
+A command is answered by the **house itself** — the model is not called for a list of the
+tools. So the answer is exact and it costs nothing.
+
 ### The agent of another system
 
 The protocol of the house is one file set, and the difference between two agents of the
@@ -665,6 +708,36 @@ So the command of the house for the bytes is one line:
 ai-image b64 logo.png
 # → data:image/png;base64,iVBORw0KGgo…
 ```
+
+### The base64 and the noise
+
+The house has one rule for the data URLs, and it is the same in every package:
+
+| What comes | What the model gets |
+|---|---|
+| A picture (`image/png`, `image/jpeg`, `image/webp`, `image/gif`) | an **image part** — the model sees it |
+| An **SVG** | the **document itself**, in its own block of text — it is XML, and a model cannot draw from an SVG given as an image |
+| A text (`text/plain`, `application/json`, `text/html`) | the text |
+| A file (pdf, zip, …) | a file part |
+
+And three rules that keep the context clean:
+
+- **The same bytes come back once.** A picture that is in the text twice — the answer of a
+  tool names it, the log repeats it — is **one** picture for the model. The second mention
+  becomes a reference to the first, and the request does not grow. The key of the sameness
+  is the bytes, not the spelling of the data URL.
+- **The noise is replaced by a note.** A font in base64, an inline source-map, a piece of
+  CSS — the model reads none of it, and the context pays for every byte. Such a data URL
+  becomes a short note:
+
+  ```text
+  [inline font/woff2 omitted: 650 B of base64 — the model does not read it]
+  ```
+
+- **The huge assets are replaced by a note.** An asset over four megabytes is named and
+  measured instead of being sent.
+
+A picture is **not** noise: the model sees it, and it is worth every byte.
 
 ---
 

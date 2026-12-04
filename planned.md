@@ -1016,6 +1016,100 @@ src/tools/     cache.js context.js filesystem.js suggest.js terminal.js tools.js
 - [x] Проверка: `npm run check` — 182 файла разобраны, `npm test` — 686 тестов, 685
       проходят, 1 пропущен, 0 падений
 
+### step-28 — `session/load`: сессия читается с диска
+
+> **Повод:** `session/load` был объявлен в `ACP_METHODS`, но в `server.js` его не было, а
+> `loadSession: false` означало, что клиент не должен его звать. История при этом
+> **уже писалась** — `.ai/tmp/<id>/history.jsonl`.
+
+- [x] `src/acp/house.js` — `readHistory(session)` и `readState(session)`: закон проекта
+      теперь знает **оба** конца истории. Битая строка — пропускается, не роняет
+- [x] `src/acp/session.js` — `load(sessionId, request)`: сессия поднимается с диска; новые
+      опции `restore` и `readHistory`
+- [x] `src/acp/server.js` — метод `session/load`: история **реплеится** через
+      `session/update` (`user_message_chunk` и `agent_message_chunk`)
+- [x] `src/acp/protocol.js` — `acpReplayContent(part)`: часть модели → блок протокола
+      (картинка возвращается как картинка)
+- [x] `src/acp/server.js` — `initialize`: `loadSession: true`, `sessionCapabilities.resume`
+- [x] **Сессия без следа на диске — неизвестная:** клиент получает `-32002`, а не пустоту
+- [x] `src/acp/house.js` — вендорен: закон проекта один для всех систем дома. Подпись
+      контракта приходит **снаружи** (`signRun` есть только у сервера шины)
+- [x] `test/acp-sessions.test.js` — 5 тестов: возврат с историей, resume без реплея,
+      неизвестная сессия, битая строка, возврат картинки
+- [x] `test/acp.test.js` — `loadSession: true`, дом без подписи не ломается
+
+### step-29 — steering: ввод оператора посреди работы
+
+> **Повод:** канал оператора в `u2ai-server` был **мёртвым**: `takeSteering()` не вызывал
+> никто — слова копились и не читались. В протоколе способа не было вовсе.
+
+- [x] `src/acp/server.js` — `session/prompt` **без id** — это уведомление, и оно несёт
+      слова оператора
+- [x] `src/acp/session.js` — `pushInput` / `takeInput`: очередь ввода сессии
+- [x] `src/acp/server.js` → `src/acp/turn.js` → `src/acp/profile-server.js` →
+      `src/server/agent.js` — слова доходят до агента
+- [x] `src/server/agent.js` — агент забирает слова **между ходами** и кладёт их в запрос
+      модели как слова пользователя (`## The operator says`)
+- [x] `test/acp-steering.test.js` — 3 теста: слова ждут следующего хода, очередь, пустые
+      слова не хранятся
+
+### step-30 — режим `chat`: болтовня без работы
+
+- [x] `src/acp/profile-server.js` — режим `chat`: **ни одного инструмента**, свои слова,
+      маленький бюджет ходов
+- [x] `src/acp/protocol.js` — `ACP_MODE_KINDS` знает `chat`
+- [x] `test/acp-chat.test.js` — 4 теста: режим настоящий, инструментов нет, остальные режимы
+      не сломаны
+
+### step-31 — slash-команды
+
+- [x] `src/acp/protocol.js` — `ACP_COMMANDS` и `acpCommandOf(text)`: команды дома
+      (`help`, `modes`, `tools`, `status`)
+- [x] `src/acp/server.js` — при `session/new` агент шлёт `available_commands_update`
+- [x] `src/acp/server.js` — команда отвечает **сама**, модель не зовётся
+- [x] `src/acp/profile.js` — профиль может принести свои команды
+- [x] `test/acp-commands.test.js` — 5 тестов: разбор команды, объявление, ответ без модели
+
+### step-32 — SVG в base64: отдельный блок в запросе
+
+> **Повод:** SVG уходил как `input_file` с base64 — модель получала стену букв и **не
+> получала документ**. A model cannot draw from an SVG given as an image anyway.
+
+- [x] `src/shared/data-urls.js` — `sniffType` даёт SVG `kind: 'text'`
+- [x] `src/shared/data-urls.js` — `assetPart`: SVG едет как `input_text` с **самим
+      документом** и пометкой «the vector document (SVG)»
+- [x] `test/data-urls.test.js` — SVG как текст, SVG отдельным блоком в запросе
+
+### step-33 — де-дупликация base64
+
+> **Повод:** 2 одинаковые картинки → 2 одинаковых `input_image`. Плюс баг: имена ассетов
+> **коллизировали** (`data-1.png` дважды — счётчик начинался с нуля в каждом item).
+
+- [x] `src/shared/data-urls.js` — ключ одинаковых — **хэш байтов** (sha256), а не
+      написание data URL
+- [x] `src/shared/data-urls.js` — повтор становится ссылкой: `[… — the same one again]`
+- [x] `src/shared/data-urls.js` — карта одинаковых общая для всей беседы, счётчик имён
+      сквозной
+- [x] `test/data-urls.test.js` — 6 тестов: одинаковые, разные, между item'ами, имена
+
+### step-34 — заглушки для мусора
+
+> **Повод:** шрифт в base64, inline source-map и кусок CSS попадали в запрос **как текст**
+> — мусор, забивающий контекст и поднимающий цену.
+
+- [x] `src/shared/data-urls.js` — `isNoise`: `font/*`, source-map (JSON с `sources` и
+      `mappings`), `text/css`
+- [x] `src/shared/data-urls.js` — `noiseNote`: короткая заметка вместо payload
+- [x] `test/data-urls.test.js` — 4 теста: шрифт, source-map, обычный JSON (не мусор),
+      картинка (не мусор)
+
+### step-35 — предел размера актива
+
+- [x] `src/shared/data-urls.js` — `MAX_ASSET_BYTES` (4 МБ): слишком большой актив
+      заменяется заметкой с именем и размером
+- [x] `src/openai/responses.js` — предел применяется к запросу
+- [x] `test/data-urls.test.js` — 2 теста: большой актив убран, малый идёт целиком
+
 ---
 
 ## 4. Правила работы
