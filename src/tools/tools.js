@@ -32,6 +32,8 @@ import {
 } from './filesystem.js';
 import { runCommand, runProgram, scriptLaunch, SHELLS } from './terminal.js';
 import { resolveInside } from '../agent/access.js';
+import { sniffType } from '../shared/data-urls.js';
+import { readFile } from 'node:fs/promises';
 import { scanWorkspace, formatWorkspace } from './context.js';
 import { collectRoleContext } from '../agent/context.js';
 import { readSkill, skillsDirectory } from '../agent/skills.js';
@@ -329,6 +331,19 @@ export const TOOL_SPECS = Object.freeze({
             prefix: str('The text the paths carry. Empty = the first paths of the tree.'),
             kind: { type: 'string', enum: ['path', 'command', 'all'], description: 'What to suggest. The default is all.' },
         }, ['prefix', 'kind']),
+    },
+    view_image: {
+        category: 'read',
+        group: 'fs',
+        risk: 'low',
+        description: 'Look at a picture of the project. The answer carries the bytes of the '
+            + 'picture as a data URL, and the house gives them to the model as an image — so '
+            + 'you see the picture, not a line of letters. Use it to check a layout, a '
+            + 'rendering or an asset that the task is about. The answer names the file, the '
+            + 'type of it and the size of it.',
+        parameters: schema({
+            path: str('The picture to look at, relative to the working directory.'),
+        }),
     },
     screenshot: {
         category: 'read',
@@ -845,6 +860,26 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 ...out.commands.map((item) => `- ${item}`),
             ];
             return { text: lines.join('\n') || '- (none)', data: out };
+        },
+        view_image: async () => {
+            const file = String(params.path ?? '');
+            const abs = await resolveInside(root, file, { allowRoot: false });
+            const bytes = await readFile(abs.abs);
+            // The тип — по байтам, а не по расширению: имя файла это утверждение, байты это
+            // факт.
+            const sniffed = sniffType(bytes, '');
+            const mime = sniffed.mime || 'image/png';
+            const rel = abs.rel;
+            const dataUrl = `data:${mime};base64,${bytes.toString('base64')}`;
+            // The data URL идёт в текст ответа — дом узнает её и отдаст модели как
+            // картинку. The модель увидит картинку, а не строку букв.
+            const lines = [
+                `The picture is ready: ${rel}`,
+                `type: ${mime}`,
+                `bytes: ${bytes.length}`,
+                dataUrl,
+            ];
+            return { text: lines.join('\n'), data: { path: rel, mime, bytes: bytes.length, dataUrl } };
         },
         screenshot: async () => {
             const shot = await screenshotPage({
