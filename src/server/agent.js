@@ -468,11 +468,33 @@ export function createServerAgent({
                     const childController = new AbortController();
                     const childHomeId = String(call.arguments?.childId ?? '');
                     childRuns.set(childHomeId, childController);
+                    const callId = call.callId ?? call.id ?? null;
+                    // The вызов виден как обычный: редактор покажет, что агент делегировал.
+                    const started = {
+                        type: 'tool.call.start',
+                        name: call.name,
+                        callId,
+                        category: TOOL_SPECS[call.name]?.category ?? null,
+                        risk: TOOL_SPECS[call.name]?.risk ?? null,
+                    };
+                    publish(run.id, started);
+                    if (typeof seen === 'function') seen(started);
                     const report = await subagentSpawner(run, frame, tools, system, seen, null, {
                         childSignal: childController.signal,
                         childHomeId,
                     })(call.arguments ?? {});
-                    const id = call.callId ?? call.id ?? null;
+                    const done = {
+                        type: 'tool.call.done',
+                        name: call.name,
+                        callId,
+                        ok: true,
+                        summary: `handed work to the sub-agent ${call.arguments?.role ?? ''}`.trim(),
+                        changes: [],
+                        error: null,
+                    };
+                    publish(run.id, done);
+                    if (typeof seen === 'function') seen(done);
+                    const id = callId;
                     input.push({
                         type: 'function_call',
                         call_id: id,

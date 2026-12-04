@@ -297,8 +297,9 @@ export const TOOL_SPECS = Object.freeze({
             + 'same approval, so a client that holds a tool runs it for the sub-agent too. By default it '
             + 'answers with the model of the run over the API of the run; name `model`, `effort` or '
             + '`apiKey` to run it on another one. Use it when the work is one specific bounded piece: a '
-            + 'wide search, a scan, a second opinion. Name every expected output path in `files`, and '
-            + 'verify that those files appeared on disk.',
+            + 'wide search, a scan, a second opinion. Name every expected output path in `files` — the '
+            + 'list must not be empty, or the hand-over is refused: the sub-agent has to write '
+            + 'something, and the files it must write are named here.',
         parameters: schema({
             role: str('The role the sub-agent inherits: analyzer | director | executor.'),
             task: str('What that role has to do, in full: the file, what is wrong and what the result '
