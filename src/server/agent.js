@@ -367,13 +367,17 @@ export function createServerAgent({
      *   itself, and the rights are still asked the same way.
      *
      * @param {{ run?: object, prompt: string, parts?: object[], tools?: string[],
-     *           signal?: AbortSignal|null, onEvent?: Function|null }} request
+     *           signal?: AbortSignal|null, onEvent?: Function|null,
+     *           takeInput?: Function|null }} request
      * @returns {Promise<{ text: string, stopReason: string }>}
      * @ai.hint io
      */
     const answer = async (request = {}) => {
         const asked = typeof request.prompt === 'string' ? request.prompt : '';
         const signal = request.signal ?? null;
+        // The слова оператора: функция, которая отдаёт накопленное. The клиент может
+        // прислать текст посреди работы, и агент заберёт его на следующем ходе.
+        const takeInput = typeof request.takeInput === 'function' ? request.takeInput : null;
         const run = {
             id: String(request.run?.id ?? `acp-${Date.now().toString(36)}`),
             cwd: String(request.run?.cwd ?? root),
@@ -451,6 +455,24 @@ export function createServerAgent({
         let text = '';
         let limitReached = false;
         for (let turn = 1; turn <= maxTurns; turn += 1) {
+            // **The слова оператора.** The клиент может прислать текст, пока агент
+            // работает: слова ждут своего хода и попадают в запрос модели как слова
+            // пользователя. The same rule the bus of the house keeps — the input of the
+            // operator is delivered when the agent waits for it.
+            const operator = typeof takeInput === 'function' ? takeInput() : [];
+            if (Array.isArray(operator) && operator.length) {
+                const words = operator
+                    .map((line) => String(line ?? '').trim())
+                    .filter(Boolean)
+                    .map((line) => `- ${line}`)
+                    .join('\n');
+                if (words) {
+                    input.push({
+                        role: 'user',
+                        content: [textPart(`## The operator says\n${words}`)],
+                    });
+                }
+            }
             const answerOfModel = await ask(run, {
                 input,
                 tools,

@@ -234,6 +234,8 @@ export function createSessionStore({
                 proxy: null,
                 /** Ошибки серверов: предупреждение, а не падение сессии. */
                 proxyErrors: [],
+                /** The слова оператора, которые пришли, пока агент работал. */
+                input: [],
             };
             sessions.set(session.sessionId, session);
             if (typeof connect === 'function' && session.mcpServers.length) {
@@ -301,6 +303,8 @@ export function createSessionStore({
                 changes: [],
                 proxy: null,
                 proxyErrors: [],
+                /** The слова оператора, которые пришли, пока агент работал. */
+                input: [],
                 /** The сессия поднята с диска: её история ещё не отдана клиенту. */
                 restored: true,
             };
@@ -434,6 +438,47 @@ export function createSessionStore({
         proxy(sessionId) {
             const session = sessions.get(String(sessionId ?? ''));
             return session?.proxy ?? null;
+        },
+
+        /**
+         * The input of the operator: the words that came while the agent was working.
+         *
+         *   The client may send a text **in the middle of a turn**: the agent is busy,
+         *   the user sees it busy, and the user wants to say something. So the text waits
+         *   in the session, and the agent takes it on the next turn.
+         *
+         *   This is the same rule the bus of the house keeps: the input of the operator
+         *   is delivered at once when the agent waits for it, and it waits in the queue
+         *   when the agent is busy.
+         *
+         * @param {string} sessionId
+         * @param {string} text the words of the operator
+         * @returns {boolean} whether the text was taken
+         * @ai.hint pure
+         */
+        pushInput(sessionId, text) {
+            const session = sessions.get(String(sessionId ?? ''));
+            if (!session) return false;
+            const line = String(text ?? '').trim();
+            if (!line) return false;
+            if (!Array.isArray(session.input)) session.input = [];
+            session.input.push(line);
+            return true;
+        },
+
+        /**
+         * The words of the operator that have not been used yet.
+         *
+         * @param {string} sessionId
+         * @returns {string[]}
+         * @ai.hint pure
+         */
+        takeInput(sessionId) {
+            const session = sessions.get(String(sessionId ?? ''));
+            if (!session) return [];
+            const out = Array.isArray(session.input) ? session.input : [];
+            session.input = [];
+            return out;
         },
 
         /**

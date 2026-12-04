@@ -157,6 +157,7 @@ export async function runAcpTurn({
     update,
     history = null,
     subagents = null,
+    takeInput = null,
 } = {}) {
     const { text, parts } = acpPromptText(prompt);
     const messageId = acpMessageId('msg_agent');
@@ -340,6 +341,9 @@ export async function runAcpTurn({
             requestPermission: typeof requestPermission === 'function' ? requestPermission : null,
             hasCapability: typeof hasCapability === 'function' ? hasCapability : () => false,
             onEvent: forward,
+            // The слова оператора, которые пришли, пока агент работал: агент забирает
+            // их между ходами, и они попадают в следующий запрос модели.
+            takeInput: typeof takeInput === 'function' ? takeInput : () => [],
         });        answer = typeof outcome?.text === 'string' ? outcome.text : '';
         refusal = typeof outcome?.refusal === 'string' ? outcome.refusal : '';
         if (outcome?.stopReason) stopReason = String(outcome.stopReason);

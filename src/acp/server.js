@@ -465,8 +465,21 @@ export function createAcpServer({
         if (method === ACP_METHODS.sessionPrompt) {
             const sessionId = String(params?.sessionId ?? '');
             const known = await sessionOf(sessionId);
-            if (!known) return unknownSession(id, sessionId);
+            if (!known) {
+                // The уведомление без ответа: ошибку отправить некуда.
+                if (id === undefined || id === null) return null;
+                return unknownSession(id, sessionId);
+            }
             const prompt = Array.isArray(params?.prompt) ? params.prompt : [];
+            // **The слова оператора.** A `session/prompt` **without an id** is a
+            // notification: the client sends it while the agent is working, and the
+            // words wait for the next turn. That is the steering of the protocol —
+            // the same rule the bus of the house keeps.
+            if (id === undefined || id === null) {
+                const text = promptTextOf(prompt);
+                if (text) store.pushInput?.(sessionId, text);
+                return null;
+            }
             // The заголовок сессии ставится по первому промпту: клиент показывает его в
             // списке сессий, и пустой заголовок там ничего не говорит.
             if (!known.title) {
@@ -505,6 +518,27 @@ export function createAcpServer({
             if (text) return text.slice(0, 80);
         }
         return '';
+    };
+
+    /**
+     * The words of a prompt: the text of it.
+     *
+     * The steering is words — не картинки и не файлы. So the text of the blocks is
+     * taken, and everything else is left alone.
+     *
+     * @param {object[]} prompt the blocks of the prompt
+     * @returns {string}
+     * @ai.hint pure
+     */
+    const promptTextOf = (prompt) => {
+        const words = [];
+        for (const block of Array.isArray(prompt) ? prompt : []) {
+            if (!isRecord(block)) continue;
+            if (block.type !== 'text') continue;
+            const text = String(block.text ?? '').trim();
+            if (text) words.push(text);
+        }
+        return words.join('\n');
     };
 
     /**
@@ -593,6 +627,9 @@ export function createAcpServer({
             history: (entrySession, entry) => store.writeHistory?.(entrySession ?? session, entry),
             subagents,
             update: (update) => notify(session.sessionId, update),
+            // The слова оператора, которые пришли, пока агент работал: агент забирает
+            // их между ходами.
+            takeInput: () => store.takeInput?.(session.sessionId) ?? [],
         });
     };
 

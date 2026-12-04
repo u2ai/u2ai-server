@@ -289,7 +289,7 @@ export function createServerProfile({
      * @returns {Promise<{ text: string, stopReason?: string }>}
      * @ai.hint io
      */
-    const ask = async ({ prompt, parts = [], session = null, signal = null, tools: catalog = [], onEvent = null, requestPermission = null }) => {
+    const ask = async ({ prompt, parts = [], session = null, signal = null, tools: catalog = [], onEvent = null, requestPermission = null, takeInput = null }) => {
         if (!agent || typeof agent.answer !== 'function') {
             throw new Error('The agent of the server is not ready.');
         }
@@ -311,6 +311,9 @@ export function createServerProfile({
             tools: catalog.map((tool) => tool?.name).filter(Boolean),
             signal,
             onEvent,
+            // The слова оператора, которые пришли, пока агент работал: агент забирает
+            // их между ходами.
+            takeInput: typeof takeInput === 'function' ? takeInput : null,
             // The mode: слова агента и его бюджет ходов.
             mode: current.mode,
             instructions: MODE_INSTRUCTIONS[current.mode] ?? null,
