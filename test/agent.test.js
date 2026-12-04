@@ -199,6 +199,44 @@ test('the question of a client asks the model without the tools', async () => {
     assert.equal(client.calls[0].model, 'test-model');
 });
 
+test('the model of the frame wins over the model of the house', async () => {
+    // The editor names the model the user chose: the model of the agent and the model
+    // of the completion are two different things.
+    const hub = fakeHub();
+    const client = fakeClient([answerOf('the answer')]);
+    const agent = createServerAgent({ hub, config: { model: 'house-model' }, client, root: ROOT });
+    const { run, frame } = runOf({ model: 'chosen-model' });
+    await agent.start(run, frame);
+
+    assert.equal(client.calls[0].model, 'chosen-model');
+});
+
+test('the attachments of the client travel with the question', async () => {
+    const hub = fakeHub();
+    const client = fakeClient([answerOf('the answer')]);
+    const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64',
+    );
+    const { run, frame } = runOf({
+        images: [{ name: 'pixel.png', mime: 'image/png', data: png.toString('base64') }],
+        files: [{ name: 'notes.md', mime: 'text/plain', data: Buffer.from('# hello').toString('base64') }],
+    });
+    await agent.start(run, frame);
+
+    const content = client.calls[0].input[0].content;
+    // The picture goes as an image: the model sees it.
+    const image = content.find((part) => part.type === 'input_image');
+    assert.ok(image, 'the picture must travel as an image');
+    assert.match(image.image_url, /^data:image\/png;base64,/);
+    // The text goes as text.
+    const text = content.filter((part) => part.type === 'input_text');
+    assert.equal(text.length, 2);
+    assert.match(text[1].text, /notes\.md/);
+    assert.match(text[1].text, /# hello/);
+});
+
 test('the tools of the run go through the hub', async () => {
     const hub = fakeHub({ answers: [{ output: 'the content of the file', summary: 'read 1 file' }] });
     const client = fakeClient([

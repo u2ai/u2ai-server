@@ -29,16 +29,96 @@
  */
 
 import { createClient } from '../openai/client.js';
-import { parseResponse, textPart } from '../openai/responses.js';
+import { parseResponse, textPart, imagePart } from '../openai/responses.js';
 import { TOOL_NAMES, TOOL_SPECS, toolAllowed, toolDefinitions } from '../tools/tools.js';
 import { signRun } from './publish.js';
 import { resolveModelRef } from '../model/refs.js';
 import { buildSkillInstructions, discoverSkills, skillsDirectory } from '../agent/skills.js';
 import { SERVER_SUBAGENT_NAMES, subagentNote, createSubagentSpawner } from '../agent/subagent.js';
 import { VISION_INSTRUCTIONS } from '../shared/vision.js';
+import { sniffType } from '../shared/data-urls.js';
 
 /** The commands the agent of the bus answers. */
 export const AGENT_COMMANDS = Object.freeze(['ask', 'run', 'chat']);
+
+/**
+ * The largest attachment of a run, in bytes.
+ *
+ * The house has the same cap for every asset (`MAX_ASSET_BYTES` of the shared data
+ * URLs): an asset over it is a note, not a payload.
+ */
+const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The attachments of a client become the parts of the request of the model.
+ *
+ *   The editor attaches files to the run: a picture and a text. The **bytes** decide
+ *   what a file is — the name of it is only a hint. So a picture that came as
+ *   `application/octet-stream` is a picture, and a file that came as `text/plain` is a
+ *   file.
+ *
+ *   Three kinds of an attachment:
+ *
+ *   | | what it is | what the model gets |
+ *   |---|---|---|
+ *   | a picture | PNG, JPEG, WebP, GIF | the image itself — the model sees it |
+ *   | a text | SVG, HTML, JSON, any text | the document, in its own block of text |
+ *   | a file | everything else | a note: the name, the type and the size |
+ *
+ *   The **SVG is a text**: it is XML, and a model cannot draw from an SVG given as an
+ *   image — it has no raster there. The document itself is what the model needs.
+ *
+ * @param {object} frame the frame of the client
+ * @returns {object[]} the parts of the request
+ * @ai.hint pure
+ */
+export function attachmentParts(frame) {
+    const list = [];
+    const images = Array.isArray(frame?.images) ? frame.images : [];
+    const files = Array.isArray(frame?.files) ? frame.files : [];
+    for (const item of [...images, ...files]) {
+        const part = attachmentPart(item);
+        if (part) list.push(part);
+    }
+    return list;
+}
+
+/**
+ * One attachment becomes one part of the request.
+ *
+ * @param {unknown} item the attachment of the client
+ * @returns {object|null}
+ * @ai.hint pure
+ */
+function attachmentPart(item) {
+    if (!item || typeof item !== 'object') return null;
+    const name = String(item.name ?? item.path ?? '').trim();
+    const mime = String(item.mime ?? item.type ?? '').trim();
+    const data = String(item.data ?? item.base64 ?? '').trim();
+    if (!data) return null;
+    let bytes;
+    try {
+        bytes = Buffer.from(data, 'base64');
+    } catch {
+        return null;
+    }
+    if (!bytes.length) return null;
+    // The bytes decide what the file is: the name of it is only a claim.
+    const sniffed = sniffType(bytes, mime);
+    if (sniffed.kind === 'image') {
+        return imagePart(bytes, sniffed.mime);
+    }
+    if (sniffed.kind === 'text') {
+        const text = sniffed.text ?? bytes.toString('utf8');
+        const head = name ? `The file ${name} (${sniffed.mime}) is attached to this message:\n\n` : '';
+        return textPart(`${head}${text}`);
+    }
+    // The file of a kind the model cannot read: it gets a note, not a wall of base64.
+    const note = name
+        ? `[file attached: ${name} (${sniffed.mime}, ${bytes.length} bytes) — the model cannot read this kind of file]`
+        : `[file attached: ${sniffed.mime}, ${bytes.length} bytes — the model cannot read this kind of file]`;
+    return textPart(note);
+}
 
 /** The words the model is given when the client asks a question. */
 export const AGENT_INSTRUCTIONS = [
@@ -334,10 +414,14 @@ export function createServerAgent({
      * @returns {Promise<object>} the parsed answer of the model
      * @ai.hint io
      */
-    const ask = async (run, { input, tools, system, signal, onEvent = null }) => {
+    const ask = async (run, { input, tools, system, signal, onEvent = null, model: asked = null }) => {
         const client = await api();
+        // The model of the run: the frame of the client wins over the model of the house.
+        // The editor names the model the user chose, and the house keeps its own for the
+        // runs that say nothing.
+        const wanted = resolveModelRef(asked ?? model ?? config?.model ?? null, config, { effort: config?.reasoning?.effort ?? null });
         const raw = await client.responses.create({
-            model: resolveModelRef(model ?? config?.model ?? null, config, { effort: config?.reasoning?.effort ?? null }),
+            model: wanted,
             instructions: system,
             input,
             tools: tools.length ? toolDefinitions(tools) : null,
@@ -571,8 +655,11 @@ export function createServerAgent({
      */
     const complete = async (run, frame, { input, tools, system, signal, maxTurns, changes = null }) => {
         let text = '';
+        // The model of the run: the frame of the client names it, and the house keeps
+        // its own when the frame says nothing.
+        const wanted = typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
         for (let turn = 1; turn <= maxTurns; turn += 1) {
-            const answer = await ask(run, { input, tools, system, signal });
+            const answer = await ask(run, { input, tools, system, signal, model: wanted });
             if (answer.text) text = answer.text;
             const calls = Array.isArray(answer.toolCalls) ? answer.toolCalls : [];
             if (!calls.length) {
@@ -725,7 +812,12 @@ export function createServerAgent({
                 await chat(run, frame, { tools, system, signal, maxTurns, changes });
             } else {
                 const prompt = typeof frame?.prompt === 'string' ? frame.prompt : '';
-                const input = [{ role: 'user', content: [textPart(prompt)] }];
+                // **The attachments of the client.** The editor attaches files to the run:
+                // a picture goes as an image part, and a text goes as text. The type is
+                // decided by the **bytes**, not by the name of the file: a picture that
+                // came as `application/octet-stream` is still a picture.
+                const content = [textPart(prompt), ...attachmentParts(frame)];
+                const input = [{ role: 'user', content }];
                 await complete(run, frame, { input, tools, system, signal, maxTurns, changes });
             }
             status = 'completed';

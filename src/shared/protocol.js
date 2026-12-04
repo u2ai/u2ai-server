@@ -82,6 +82,7 @@ export const START_FIELDS = Object.freeze([
     'maxTurns', 'budgetUsd', 'budgetTokens', 'maxOutputTokens', 'temperature', 'verbosity', 'shell',
     'stream', 'size', 'complexity', 'format', 'imageBackground', 'partials', 'imageModel', 'count',
     'schema', 'role', 'single', 'team', 'memory', 'processing', 'extract', 'noExtract',
+    'model',
 ]);
 
 /**

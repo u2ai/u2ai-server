@@ -138,6 +138,32 @@ export function validateFrame(frame) {
 }
 
 /**
+ * Check one attachment of a client.
+ *
+ * An attachment carries the bytes of the file and a hint about its type: the **bytes**
+ * decide what the file is, and the hint is only a claim. The bytes travel as base64,
+ * because the frame of the bus is a text.
+ *
+ * @param {unknown} item
+ * @returns {{ ok: true } | { ok: false, message: string }}
+ * @ai.hint pure
+ */
+export function validateAttachment(item) {
+    if (!isRecord(item)) return { ok: false, message: 'An attachment must be an object.' };
+    const data = item.data ?? item.base64;
+    if (typeof data !== 'string' || !data.trim()) {
+        return { ok: false, message: 'An attachment needs its bytes.' };
+    }
+    if (item.name !== undefined && typeof item.name !== 'string') {
+        return { ok: false, message: 'The name of an attachment must be a string.' };
+    }
+    if (item.mime !== undefined && typeof item.mime !== 'string') {
+        return { ok: false, message: 'The type of an attachment must be a string.' };
+    }
+    return { ok: true };
+}
+
+/**
  * Check the fields of a `start` frame.
  *
  * The list of the fields is closed: a field the server does not know is a mistake of the
@@ -171,6 +197,28 @@ export function validateStart(frame) {
     }
     if (frame.approve !== undefined && !APPROVE_MODES.includes(frame.approve)) {
         return fail('invalid_start', `The approve mode must be one of: ${APPROVE_MODES.join(', ')}.`);
+    }
+    // The model of the run: the client names the model the user chose. The house keeps
+    // its own model when the frame says nothing.
+    if (frame.model !== undefined && frame.model !== null) {
+        if (typeof frame.model !== 'string') {
+            return fail('invalid_start', 'The model must be a string.');
+        }
+        if (!frame.model.trim()) {
+            return fail('invalid_start', 'The model must not be empty.');
+        }
+    }
+    // The attachments of the client: the pictures and the files. The type of every one
+    // of them is decided by the bytes, so the frame only carries the bytes and a hint.
+    for (const field of ['images', 'files']) {
+        if (frame[field] === undefined) continue;
+        if (!Array.isArray(frame[field])) {
+            return fail('invalid_start', `The ${field} must be a list of attachments.`);
+        }
+        for (const item of frame[field]) {
+            const checked = validateAttachment(item);
+            if (!checked.ok) return fail('invalid_start', checked.message);
+        }
     }
     if (frame.processing !== undefined) {
         if (!Array.isArray(frame.processing)) {
