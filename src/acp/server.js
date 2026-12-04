@@ -745,8 +745,10 @@ export function createAcpServer({
      * `agent_message_chunk` — so the conversation looks the same as it looked when it
      * happened.
      *
-     * The parts of the user (картинки, файлы) идут с текстом: клиент показывает то,
-     * что было приложено.
+     * The `content` of a chunk is **one block**, not a list: the protocol says so, and the
+     * official SDK refuses a list with «Invalid params». So a message with a picture and
+     * words goes as **several chunks with the same `messageId`** — the message is one, and
+     * the chunks are its pieces.
      *
      * @param {string} sessionId the session the exchange belongs to
      * @param {object} entry the exchange of the history
@@ -756,22 +758,20 @@ export function createAcpServer({
     const replayEntry = (sessionId, entry) => {
         if (!isRecord(entry)) return;
         const role = String(entry.role ?? '');
+        const kind = role === 'user' ? 'user_message_chunk' : (role === 'agent' ? 'agent_message_chunk' : '');
+        if (!kind) return;
         const messageId = acpMessageId(role === 'user' ? 'msg_user' : 'msg_agent');
-        const content = [];
+        // The блоки: картинки и файлы — с текстом. The текст — последним, чтобы он
+        // шёл после того, что было приложено.
+        const blocks = [];
         for (const part of Array.isArray(entry.parts) ? entry.parts : []) {
             const block = acpReplayContent(part);
-            if (block) content.push(block);
+            if (block) blocks.push(block);
         }
         const text = String(entry.content ?? '');
-        if (text.trim() || !content.length) {
-            content.push(acpText(text));
-        }
-        if (role === 'user') {
-            notify(sessionId, { sessionUpdate: 'user_message_chunk', messageId, content });
-            return;
-        }
-        if (role === 'agent') {
-            notify(sessionId, { sessionUpdate: 'agent_message_chunk', messageId, content });
+        if (text.trim() || !blocks.length) blocks.push(acpText(text));
+        for (const block of blocks) {
+            notify(sessionId, { sessionUpdate: kind, messageId, content: block });
         }
     };
 

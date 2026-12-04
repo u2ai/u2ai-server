@@ -117,8 +117,8 @@ test('the session comes back from the disk with its history', async () => {
         const agent = chunks.find((item) => item.sessionUpdate === 'agent_message_chunk');
         assert.ok(user, 'the words of the user must come back');
         assert.ok(agent, 'the words of the agent must come back');
-        assert.match(user.content[0].text, /the first question/);
-        assert.match(agent.content[0].text, /the answer of/);
+        assert.match(user.content.text, /the first question/);
+        assert.match(agent.content.text, /the answer of/);
     } finally {
         await cleanup();
     }
@@ -207,6 +207,55 @@ test('the broken line of the history does not break the load', async () => {
     }
 });
 
+test('the chunk carries one block, not a list', async () => {
+    // The официальный SDK отвергает список в `content` с «Invalid params». So the
+    // chunk carries **one** block, and a message with a picture and words goes as
+    // several chunks with the same `messageId`.
+    const { root, cleanup } = await project();
+    try {
+        const store = storeIn(root);
+        const { server, sent } = serverOver(store);
+        const opened = await server.handle({
+            jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: root },
+        });
+        const sessionId = opened.result.sessionId;
+        await server.handle({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'session/prompt',
+            params: {
+                sessionId,
+                prompt: [
+                    { type: 'text', text: 'what is on the picture?' },
+                    { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+                ],
+            },
+        });
+        await server.handle({ jsonrpc: '2.0', id: 3, method: 'session/close', params: { sessionId } });
+
+        const store2 = storeIn(root);
+        const { server: server2, sent: sent2 } = serverOver(store2);
+        await server2.handle({
+            jsonrpc: '2.0', id: 4, method: 'session/load', params: { sessionId, cwd: root },
+        });
+        const chunks = sent2
+            .filter((item) => item.method === 'session/update')
+            .map((item) => item.params.update)
+            .filter((item) => item.sessionUpdate === 'user_message_chunk');
+        assert.ok(chunks.length >= 2, 'the message must come back in pieces');
+        for (const chunk of chunks) {
+            // The блок — **один**, а не список: так требует протокол.
+            assert.ok(chunk.content && !Array.isArray(chunk.content));
+            assert.equal(typeof chunk.content.type, 'string');
+        }
+        // The куски одного сообщения носят **один** `messageId`.
+        const ids = new Set(chunks.map((chunk) => chunk.messageId));
+        assert.equal(ids.size, 1);
+    } finally {
+        await cleanup();
+    }
+});
+
 test('the picture of the past comes back to the client', async () => {
     const { root, cleanup } = await project();
     try {
@@ -236,9 +285,9 @@ test('the picture of the past comes back to the client', async () => {
             jsonrpc: '2.0', id: 4, method: 'session/load', params: { sessionId, cwd: root },
         });
         const chunks = sent.filter((item) => item.method === 'session/update').map((item) => item.params.update);
-        const user = chunks.find((item) => item.sessionUpdate === 'user_message_chunk');
+        const user = chunks.filter((item) => item.sessionUpdate === 'user_message_chunk');
         // The картинка вернулась как картинка, а не как стена букв.
-        const image = user.content.find((item) => item.type === 'image');
+        const image = user.map((chunk) => chunk.content).find((block) => block.type === 'image');
         assert.ok(image, 'the picture must come back');
         assert.equal(image.mimeType, 'image/png');
         assert.equal(image.data, 'AAAA');
