@@ -199,6 +199,9 @@ export function createSessionStore({
                 model: model ?? null,
                 effort: effort ?? null,
                 modes: await modesOf(),
+                // The mode of the session: по умолчанию — первый в списке режимов
+                // системы. `ask` — это «прочитай и ответь», а редактор пришёл работать.
+                mode: null,
                 mcpServers: Array.isArray(request.mcpServers) ? request.mcpServers : [],
                 systemPrompt: isRecord(request.systemPrompt) ? request.systemPrompt : null,
                 clientCapabilities: isRecord(request.clientCapabilities) ? request.clientCapabilities : {},

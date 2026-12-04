@@ -34,22 +34,96 @@ import { createProfile } from './profile.js';
  * The mode is the third dimension of the house: the tools are the second, and the role
  * of the agent is the first. A mode says how the agent behaves with the tools it has.
  *
- * | Режим | Что делает |
- * |---|---|
- * | `ask` | читает и отвечает; ничего не меняет |
- * | `plan` | роль `director`: план публикуется как `plan` протокола |
- * | `code` | полный доступ к инструментам |
- * | `auto` | по умолчанию: анализ, план, работа |
+ * | Режим | Что делает | Инструменты | Лимит ходов |
+ * |---|---|---|---|
+ * | `ask` | читает и отвечает; ничего не меняет | только чтение | 8 |
+ * | `plan` | роль `director`: план публикуется как `plan` протокола | только чтение | 12 |
+ * | `code` | делает работу инструментами | все | 40 |
+ * | `auto` | по умолчанию: анализ, план, работа | все | 40 |
  *
- * @type {ReadonlyArray<Readonly<{ id: string, name: string, description: string }>>}
+ * The mode is not a label: it cuts the tools of the agent, it changes its instructions and
+ * it sets the budget of the turns. A mode that only shows in the picker is a lie.
+ *
+ * @type {ReadonlyArray<Readonly<{ id: string, name: string, description: string,
+ *   mode: string, tools: string, maxTurns: number }>>}
  * @exports
  */
 export const SERVER_MODES = Object.freeze([
-    Object.freeze({ id: 'ask', name: 'Ask', description: 'Read the project and answer. Nothing is changed.' }),
-    Object.freeze({ id: 'plan', name: 'Plan', description: 'Write the plan of the work and show it. Nothing is changed.' }),
-    Object.freeze({ id: 'code', name: 'Code', description: 'Do the work with the tools of the catalog.' }),
-    Object.freeze({ id: 'auto', name: 'Auto', description: 'Analyze, plan, and do the work.' }),
+    Object.freeze({
+        id: 'code',
+        name: 'Code',
+        description: 'Do the work with the tools of the catalog.',
+        mode: 'run',
+        tools: 'all',
+        maxTurns: 40,
+    }),
+    Object.freeze({
+        id: 'auto',
+        name: 'Auto',
+        description: 'Analyze, plan, and do the work.',
+        mode: 'run',
+        tools: 'all',
+        maxTurns: 40,
+    }),
+    Object.freeze({
+        id: 'ask',
+        name: 'Ask',
+        description: 'Read the project and answer. Nothing is changed.',
+        mode: 'ask',
+        tools: 'read',
+        maxTurns: 8,
+    }),
+    Object.freeze({
+        id: 'plan',
+        name: 'Plan',
+        description: 'Write the plan of the work and show it. Nothing is changed.',
+        mode: 'plan',
+        tools: 'read',
+        maxTurns: 12,
+    }),
 ]);
+
+/**
+ * The mode of a session by its id.
+ *
+ * @param {string} modeId
+ * @returns {object|null} the mode, or null when the id is unknown
+ * @exports
+ * @ai.hint pure
+ */
+export function serverMode(modeId) {
+    const id = String(modeId ?? '').trim();
+    return SERVER_MODES.find((mode) => mode.id === id) ?? null;
+}
+
+/**
+ * The words of the agent in each mode of the protocol.
+ *
+ * The mode is not a label: it tells the model **what it is doing right now**. The agent
+ * of the mode `ask` must not write files — and without these words it does, because the
+ * catalog of the tools of the session is not enough of a rule.
+ *
+ * @type {Readonly<Record<string, string>>}
+ */
+const MODE_INSTRUCTIONS = Object.freeze({
+    ask: [
+        'You are the assistant of a code editor. Answer the question of the user.',
+        'You may read the project, and you may not change anything: you have no tool that writes.',
+        'Be exact and short. Do not describe what you are about to do — do it.',
+    ].join(' '),
+    plan: [
+        'You are the architect of a code editor. Write the plan of the work.',
+        'Read the project, name the files the work touches, and the steps of the work.',
+        'You may read the project, and you may not change anything: you have no tool that writes.',
+        'End with the plan itself — the steps, the files of every step, and how to check each of them.',
+    ].join(' '),
+    run: [
+        'You are the agent of a code editor. Do the work the user asks for.',
+        'Use the tools of the catalog: read before you write, and change one thing at a time.',
+        'When the work is done, answer with a short report of what you changed.',
+        'Do not stop at the plan: the files must be on the disk before you answer.',
+    ].join(' '),
+});
 
 /**
  * Create the profile of the server.
@@ -71,6 +145,7 @@ export function createServerProfile({
     agent = null,
     client = null,
     sessionId = null,
+    mode = 'auto',
 } = {}) {
     /**
      * The catalogue of the tools: its own tools and the tools of the clients of the bus.
@@ -79,12 +154,20 @@ export function createServerProfile({
      * So the editor's file system and the editor's terminal reach the model beside the
      * own tools of the server.
      *
+     * The mode cuts the list: `ask` and `plan` see only the reading, `code` and `auto`
+     * see everything. A mode that does not cut the tools is a label, not a mode.
+     *
+     * @param {{ mode?: string }} [request]
      * @returns {Promise<object[]>}
      * @ai.hint io
      */
-    const tools = async () => {
+    const tools = async (request = {}) => {
+        const current = serverMode(request.mode ?? mode) ?? serverMode('auto');
         const own = TOOL_NAMES
             .filter((name) => toolAllowed(name, config))
+            .filter((name) => (current.tools === 'read'
+                ? TOOL_SPECS[name]?.category === 'read'
+                : true))
             .map((name) => ({
                 name,
                 description: TOOL_SPECS[name]?.description ?? '',
@@ -210,6 +293,9 @@ export function createServerProfile({
         if (!agent || typeof agent.answer !== 'function') {
             throw new Error('The agent of the server is not ready.');
         }
+        // The mode of the session: он решает, чем живёт агент — какие инструменты у него,
+        // какие слова ему, и сколько ходов он получит.
+        const current = serverMode(session?.mode ?? mode) ?? serverMode('auto');
         // The agent of the bus работает через свой run: маршрут и права — его.
         const run = {
             id: session?.sessionId ?? `acp-${Date.now().toString(36)}`,
@@ -225,6 +311,10 @@ export function createServerProfile({
             tools: catalog.map((tool) => tool?.name).filter(Boolean),
             signal,
             onEvent,
+            // The mode: слова агента и его бюджет ходов.
+            mode: current.mode,
+            instructions: MODE_INSTRUCTIONS[current.mode] ?? null,
+            maxTurns: current.maxTurns,
             // The run of a session of the protocol: без владельца-сокета, но со
             // слушателем — права спрашиваются у клиента через `session/request_permission`.
             openRun: (runId) => (typeof hub?.openDirectRun === 'function' ? hub.openDirectRun(runId) : null),

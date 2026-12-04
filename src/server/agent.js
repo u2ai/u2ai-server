@@ -381,10 +381,16 @@ export function createServerAgent({
         const tools = Array.isArray(request.tools) && request.tools.length
             ? request.tools
             : toolsOfRun(config, frame);
-        const system = RUN_INSTRUCTIONS;
-        const maxTurns = Number.isSafeInteger(config?.limits?.maxTurns) && config.limits.maxTurns > 0
-            ? config.limits.maxTurns
-            : 24;
+        // The mode of the session: он решает, чем живёт агент — его слова и его бюджет.
+        const mode = String(request.mode ?? 'run');
+        const system = typeof request.instructions === 'string' && request.instructions.trim()
+            ? request.instructions
+            : RUN_INSTRUCTIONS;
+        const maxTurns = Number.isSafeInteger(request.maxTurns) && request.maxTurns > 0
+            ? request.maxTurns
+            : (Number.isSafeInteger(config?.limits?.maxTurns) && config.limits.maxTurns > 0
+                ? config.limits.maxTurns
+                : 24);
         // The events of the run идут в наблюдателя: `publish` уже зовёт `onEvent`, но
         // здесь у прогона нет читателя шины — поэтому подписка своя.
         const seen = typeof observer === 'function'
