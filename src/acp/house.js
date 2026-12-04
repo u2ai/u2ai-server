@@ -19,7 +19,18 @@
  *
  *   One law, one function, one place. A second law would be a second truth.
  *
- * @depends node:path, node:fs/promises, server/publish, shared/house
+ *   The history is written **and read**: `session/load` replays it back to the client,
+ * so a conversation survives the restart of the agent.
+ *
+ *   The file is **vendored** byte for byte: the law of the project is one, and every
+ *   system of the house that speaks the protocol keeps its sessions in the same place.
+ *
+ *   The signing of the contract of the project is **given from the outside**: the server
+ *   of the bus has `signRun`, and the other systems of the house do not need it. So the
+ *   house asks for it, and without it the contract is simply not signed — a warning,
+ *   never a crash.
+ *
+ * @depends node:path, node:fs/promises, shared/house
  * @usedBy cli, acp/server
  * @exports createAcpHouse, acpSessionStateFile, acpHistoryFile
  * @ai.tags acp, house, manifest
@@ -27,8 +38,7 @@
  */
 
 import path from 'node:path';
-import { mkdir, appendFile } from 'node:fs/promises';
-import { signRun } from '../server/publish.js';
+import { mkdir, appendFile, readFile } from 'node:fs/promises';
 import { runStateDir, writeFileAtomic } from '../shared/house.js';
 
 /** The name of the file with the state of a session, в каталоге сессии. */
@@ -88,12 +98,14 @@ export function acpHistoryFile(root, sessionId) {
 /**
  * Create the law of the project for a session.
  *
- * @param {{ root?: string }} [options]
+ * @param {{ root?: string, sign?: Function|null }} [options]
+ *   `sign` signs the contract of the project: `async (session, { changes, status }) => {}`.
+ *   The server of the bus has `signRun`; the other systems of the house do not need it.
  * @returns {object}
  * @exports
  * @ai.hint io
  */
-export function createAcpHouse({ root = process.cwd() } = {}) {
+export function createAcpHouse({ root = process.cwd(), sign = null } = {}) {
     const base = path.resolve(String(root ?? process.cwd()));
 
     return {
@@ -104,6 +116,26 @@ export function createAcpHouse({ root = process.cwd() } = {}) {
          */
         root() {
             return base;
+        },
+
+        /**
+         * The path of the history of a session.
+         * @param {string} sessionId the id of the session
+         * @returns {string}
+         * @ai.hint pure
+         */
+        historyFile(sessionId) {
+            return acpHistoryFile(base, sessionId);
+        },
+
+        /**
+         * The path of the state of a session.
+         * @param {string} sessionId the id of the session
+         * @returns {string}
+         * @ai.hint pure
+         */
+        stateFile(sessionId) {
+            return acpSessionStateFile(base, sessionId);
         },
 
         /**
@@ -154,11 +186,69 @@ export function createAcpHouse({ root = process.cwd() } = {}) {
         },
 
         /**
+         * Read the state of a session.
+         *
+         * The state is a file of the law of the project. A session that has no state is
+         * not a failure: the session simply comes back empty, and the client sees a
+         * session without a title.
+         *
+         * @param {object} session the session
+         * @returns {Promise<object|null>} the state, or null when there is none
+         * @ai.hint io
+         */
+        async readState(session) {
+            const file = acpSessionStateFile(base, session?.sessionId ?? '');
+            try {
+                const raw = await readFile(file, 'utf8');
+                const state = JSON.parse(raw);
+                return state && typeof state === 'object' ? state : null;
+            } catch {
+                // The состояния нет: сессия поднимается пустой.
+                return null;
+            }
+        },
+
+        /**
+         * Read the history of a session.
+         *
+         * The history is a file of lines, and a line may be broken — the process died in
+         * the middle of the write. So a broken line is **skipped**, not a crash: the rest
+         * of the history is still good, and a session that lost its last exchange is
+         * better than no session at all.
+         *
+         * @param {object} session the session
+         * @returns {Promise<object[]>} the exchanges, in the order they were written
+         * @ai.hint io
+         */
+        async readHistory(session) {
+            const file = acpHistoryFile(base, session?.sessionId ?? '');
+            let raw = '';
+            try {
+                raw = await readFile(file, 'utf8');
+            } catch {
+                // The history is a hint: a session without it is still a session.
+                return [];
+            }
+            const out = [];
+            for (const line of raw.split('\n')) {
+                const text = line.trim();
+                if (!text) continue;
+                try {
+                    const entry = JSON.parse(text);
+                    if (entry && typeof entry === 'object') out.push(entry);
+                } catch {
+                    // The broken line is skipped: the rest of the history is good.
+                }
+            }
+            return out;
+        },
+
+        /**
          * Sign the contract of the project for a session.
          *
-         * The same function that signs the runs of the bus: `signRun`. A failure is a
-         * warning, never a crash — the work is already done, and the contract is a hint
-         * for the other systems of the house.
+         * The signing is **given from the outside**: the server of the bus has
+         * `signRun`, and it signs the runs of the sessions the same way. A system
+         * without it simply does not sign — a warning, never a crash.
          *
          * @param {object} session the session
          * @param {{ changes?: object[], status?: string }} [payload]
@@ -166,18 +256,13 @@ export function createAcpHouse({ root = process.cwd() } = {}) {
          * @ai.hint io
          */
         async sign(session, { changes = [], status = 'running' } = {}) {
-            const answer = await signRun(base, session?.sessionId ?? '', {
+            if (typeof sign !== 'function') {
+                return { ok: false, error: 'the contract of the project is not signed here' };
+            }
+            return await sign(session, {
                 changes,
-                state: {
-                    kind: 'acp',
-                    status,
-                    cwd: session?.cwd ?? base,
-                    title: session?.title ?? '',
-                    startedAt: session?.createdAt ?? null,
-                    finishedAt: new Date().toISOString(),
-                },
+                status,
             });
-            return answer;
         },
     };
 }

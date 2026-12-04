@@ -211,7 +211,10 @@ test('the server answers initialize with the version and the capabilities', asyn
     assert.equal(answer.result.protocolVersion, 1);
     assert.equal(answer.result.agentInfo.name, 'test');
     assert.equal(answer.result.agentInfo.title, 'The test system');
-    assert.equal(answer.result.agentCapabilities.loadSession, false);
+    // The сессия умеет вернуться с диска: история обменов пишется в закон проекта,
+    // и `session/load` отдаёт её клиенту обратно.
+    assert.equal(answer.result.agentCapabilities.loadSession, true);
+    assert.ok(answer.result.agentCapabilities.sessionCapabilities.resume);
     assert.equal(answer.result.agentCapabilities.promptCapabilities.image, true);
     assert.deepEqual(answer.result.authMethods, []);
 });
@@ -1598,7 +1601,9 @@ test('a session that is not loaded is refused with the code of the protocol', as
         method: 'session/load',
         params: { sessionId: 'sess_nothing' },
     });
-    assert.equal(answer.error.code, ACP_ERROR.methodNotFound);
+    // The сессии нет на диске — значит её нет и в доме: клиент получает код
+    // неизвестной сессии, а не болтовню о пустоте.
+    assert.equal(answer.error.code, ACP_ERROR.unknownSession);
 });
 
 // --- the law of the project -----------------------------------------------------------------------
@@ -1651,7 +1656,23 @@ test('the history of a session is one line per exchange', async () => {
 test('the files of a session are signed in the contract of the project', async () => {
     const project = await tempProject();
     try {
-        const house = createAcpHouse({ root: project });
+        // The подпись приходит снаружи: у сервера шины есть `signRun`, и он подписывает
+        // сессии так же, как прогоны.
+        const { signRun } = await import('../src/server/publish.js');
+        const house = createAcpHouse({
+            root: project,
+            sign: async (session, { changes, status }) => await signRun(project, session?.sessionId ?? '', {
+                changes,
+                state: {
+                    kind: 'acp',
+                    status,
+                    cwd: session?.cwd ?? project,
+                    title: session?.title ?? '',
+                    startedAt: session?.createdAt ?? null,
+                    finishedAt: new Date().toISOString(),
+                },
+            }),
+        });
         const answer = await house.sign(
             { sessionId: 'sess_abc', cwd: project, title: 'the task' },
             { changes: [{ op: 'create', path: 'src/a.js' }], status: 'completed' },
@@ -1663,6 +1684,19 @@ test('the files of a session are signed in the contract of the project', async (
         // The path in the contract is relative to the project and with forward slashes:
         // the systems of the house read it on another machine.
         assert.ok(!manifest.systems.server.artifacts.changes[0].includes('\\'));
+    } finally {
+        await rm(project, { recursive: true, force: true });
+    }
+});
+
+test('the house without the signing does not break', async () => {
+    const project = await tempProject();
+    try {
+        // The система без `signRun` просто не подписывает контракт — это не поломка.
+        const house = createAcpHouse({ root: project });
+        const answer = await house.sign({ sessionId: 'sess_abc', cwd: project }, { changes: [] });
+        assert.equal(answer.ok, false);
+        assert.match(answer.error, /not signed/);
     } finally {
         await rm(project, { recursive: true, force: true });
     }

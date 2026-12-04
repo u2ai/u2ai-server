@@ -753,7 +753,21 @@ async function commandAcp(opts) {
         }),
     });
 
-    const house = createAcpHouse({ root: cwd });
+    const house = createAcpHouse({
+        root: cwd,
+        // The подпись контракта проекта — та же, что у прогонов шины: `signRun`.
+        sign: async (session, { changes, status }) => await signRun(cwd, session?.sessionId ?? '', {
+            changes,
+            state: {
+                kind: 'acp',
+                status,
+                cwd: session?.cwd ?? cwd,
+                title: session?.title ?? '',
+                startedAt: session?.createdAt ?? null,
+                finishedAt: new Date().toISOString(),
+            },
+        }),
+    });
 
     // Сессия знает свой закон дома: состояние, историю и подпись контракта.
     const sessions = createSessionStore({
@@ -765,6 +779,10 @@ async function commandAcp(opts) {
         history: async (session, entry) => {
             await house.writeHistory(session, entry);
         },
+        // The сессия поднимается с диска: состояние и история приходят из закона
+        // проекта.
+        restore: async (session) => await house.readState(session),
+        readHistory: async (session) => await house.readHistory(session),
         modes: async () => profile.modes(),
         // The run of the bus держит процесс живым: сессия отпускает его, когда её
         // закрывают.

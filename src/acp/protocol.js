@@ -24,7 +24,7 @@
  * @exports ACP_PROTOCOL_VERSION, ACP_ERROR, ACP_METHODS, ACP_SESSION_UPDATES, ACP_TOOL_KINDS,
  *          ACP_STOP_REASONS, ACP_PERMISSION_KINDS, ACP_MODE_KINDS, acpKindOf, acpStopReasonOf,
  *          acpPermissionKind, acpText, acpContentBlock, acpToolCallContent, acpInputPart,
- *          acpInputParts
+ *          acpInputParts, acpReplayContent
  * @ai.tags acp, protocol, jsonrpc
  * @ai.hint pure
  */
@@ -485,4 +485,52 @@ export function acpInputParts(blocks) {
         if (part) out.push(part);
     }
     return out;
+}
+
+/**
+ * A part of the request as a block of the protocol.
+ *
+ * The history of a session holds the parts in the form of the model, and the client
+ * wants blocks of the protocol. So the part goes back: a text is a text, a picture is a
+ * picture with its bytes, a file is a file.
+ *
+ * The bytes of a picture come back as base64 — так их и положили в историю.
+ *
+ * @param {object} part the part of the request
+ * @returns {object|null} the block of the protocol, or null when the part carries nothing
+ * @exports
+ * @ai.hint pure
+ */
+export function acpReplayContent(part) {
+    if (!isRecord(part)) return null;
+    const kind = String(part.type ?? '');
+    if (kind === 'input_text' || kind === 'output_text' || kind === 'text') {
+        const text = String(part.text ?? '');
+        return text ? { type: 'text', text } : null;
+    }
+    if (kind === 'input_image') {
+        const url = typeof part.image_url === 'string'
+            ? part.image_url
+            : (isRecord(part.image_url) ? String(part.image_url.url ?? '') : '');
+        if (!url.startsWith('data:')) return null;
+        const comma = url.indexOf(',');
+        if (comma < 0) return null;
+        const head = url.slice(5, comma);
+        const mime = head.split(';')[0] || 'image/png';
+        const data = url.slice(comma + 1);
+        return data ? { type: 'image', mimeType: mime, data } : null;
+    }
+    if (kind === 'input_file') {
+        const data = String(part.file_data ?? '');
+        if (!data) return null;
+        return {
+            type: 'resource',
+            resource: {
+                uri: `file:///${String(part.filename ?? 'file')}`,
+                mimeType: 'application/octet-stream',
+                blob: data,
+            },
+        };
+    }
+    return null;
 }

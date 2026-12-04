@@ -50,9 +50,13 @@ export function acpSessionId() {
  * Create the store of the sessions.
  *
  * @param {{ root?: string, cwd?: string|null, state?: Function|null, modes?: Function|null,
- *           model?: string|null, effort?: string|null, id?: Function|null }} [options]
+ *           model?: string|null, effort?: string|null, id?: Function|null,
+ *           restore?: Function|null, readHistory?: Function|null }} [options]
  *   `state` writes the state of a session: `async (session, { status }) => {}`. The house
  *   signs it in the law of the project.
+ *   `restore` reads the state of a session back: `async (session) => {}`. The house knows
+ *   where it keeps it.
+ *   `readHistory` reads the exchanges of a session back: `async (session) => []`.
  * @returns {object} the store of the sessions
  * @exports
  * @ai.hint io
@@ -62,6 +66,8 @@ export function createSessionStore({
     cwd = null,
     state = null,
     history = null,
+    restore = null,
+    readHistory = null,
     modes = null,
     connect = null,
     onClose = null,
@@ -250,6 +256,104 @@ export function createSessionStore({
         },
 
         /**
+         * Load a session: bring it back from the disk.
+         *
+         * A session that is already here is returned as it is — the client continues the
+         * live one. A session that is not here is **restored**: the state of it comes
+         * from the law of the project, and the history comes from the file of the
+         * exchanges.
+         *
+         * The restoring never throws: a session that cannot be restored is `null`, and
+         * the client gets the error of an unknown session.
+         *
+         * @param {string} sessionId the id of the session
+         * @param {{ cwd?: string, mcpServers?: object[], systemPrompt?: object }} [request]
+         * @returns {Promise<object|null>} the session, or null when it cannot be restored
+         * @ai.hint io
+         */
+        async load(sessionId, request = {}) {
+            const wanted = String(sessionId ?? '').trim();
+            if (!wanted) return null;
+            // The живая сессия — та же: клиент продолжает её, а не создаёт вторую.
+            const live = sessions.get(wanted);
+            if (live) {
+                live.updatedAt = new Date().toISOString();
+                return live;
+            }
+            const asked = typeof request.cwd === 'string' ? request.cwd.trim() : '';
+            const base = asked || cwd || root;
+            const available = await modesOf();
+            const session = {
+                sessionId: wanted,
+                cwd: base,
+                title: '',
+                updatedAt: new Date().toISOString(),
+                createdAt: new Date().toISOString(),
+                status: 'running',
+                model: model ?? null,
+                effort: effort ?? null,
+                modes: available,
+                mode: available[0]?.id ?? null,
+                mcpServers: Array.isArray(request.mcpServers) ? request.mcpServers : [],
+                systemPrompt: isRecord(request.systemPrompt) ? request.systemPrompt : null,
+                clientCapabilities: {},
+                controller: new AbortController(),
+                changes: [],
+                proxy: null,
+                proxyErrors: [],
+                /** The сессия поднята с диска: её история ещё не отдана клиенту. */
+                restored: true,
+            };
+            // The state of сессии — из закона проекта: он знает её заголовок и время.
+            let state = null;
+            if (typeof restore === 'function') {
+                try {
+                    state = await restore(session);
+                } catch {
+                    // The состояние — подсказка: сессия поднимается и без него.
+                    state = null;
+                }
+            }
+            if (state && typeof state === 'object') {
+                if (typeof state.title === 'string' && state.title) session.title = state.title;
+                if (typeof state.cwd === 'string' && state.cwd) session.cwd = state.cwd;
+                if (typeof state.model === 'string' && state.model) session.model = state.model;
+                if (typeof state.effort === 'string' && state.effort) session.effort = state.effort;
+                if (typeof state.createdAt === 'string' && state.createdAt) session.createdAt = state.createdAt;
+                if (typeof state.updatedAt === 'string' && state.updatedAt) session.updatedAt = state.updatedAt;
+                if (Array.isArray(state.changes)) session.changes = state.changes;
+            }
+            // The история — из файла обменов: её клиенту и предстоит увидеть.
+            if (typeof readHistory === 'function') {
+                try {
+                    session.history = await readHistory(session);
+                } catch {
+                    session.history = [];
+                }
+            }
+            if (!Array.isArray(session.history)) session.history = [];
+            // The сессии, которой нет на диске, нет и в доме: клиент получает код
+            // неизвестной сессии, а не пустую болтовню.
+            if (!state && !session.history.length) return null;
+            sessions.set(session.sessionId, session);
+            if (typeof connect === 'function' && session.mcpServers.length) {
+                try {
+                    const answer = await connect({
+                        servers: session.mcpServers,
+                        cwd: base,
+                        signal: session.controller.signal,
+                    });
+                    session.proxy = answer?.proxy ?? null;
+                    session.proxyErrors = Array.isArray(answer?.errors) ? answer.errors : [];
+                } catch (error) {
+                    session.proxy = null;
+                    session.proxyErrors = [{ name: 'mcp', message: error?.message ?? String(error) }];
+                }
+            }
+            return session;
+        },
+
+        /**
          * Forget a session: the client asked it to be gone.
          *
          * @param {string} sessionId
@@ -265,7 +369,6 @@ export function createSessionStore({
             await closeProxy(session);
             await writeState(session, 'removed');
         },
-
         /**
          * Close a session: the work of it stops and the resources of it are freed.
          *

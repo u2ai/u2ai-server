@@ -41,11 +41,13 @@ import {
     ACP_SUPPORTED_VERSIONS,
     acpKindOf,
     acpPermissionKind,
+    acpReplayContent,
     acpStopReasonOf,
+    acpText,
     acpToolCallContent,
 } from './protocol.js';
 import { createProfile } from './profile.js';
-import { runAcpTurn } from './turn.js';
+import { runAcpTurn, acpMessageId } from './turn.js';
 import { acpPermissionOutcome, acpPermissionRequest } from './permissions.js';
 import { createSubagentBridge } from './subagent.js';
 import { acpPathToRelative } from './paths.js';
@@ -278,7 +280,9 @@ export function createAcpServer({
         return {
             protocolVersion: version,
             agentCapabilities: {
-                loadSession: false,
+                // The сессия умеет вернуться с диска: история обменов пишется в закон
+                // проекта, и `session/load` отдаёт её клиенту обратно.
+                loadSession: true,
                 promptCapabilities: {
                     image: true,
                     audio: false,
@@ -292,6 +296,8 @@ export function createAcpServer({
                     list: {},
                     close: {},
                     additionalDirectories: {},
+                    // The `resume` — вернуться без реплея истории.
+                    resume: {},
                 },
             },
             agentInfo: {
@@ -374,6 +380,34 @@ export function createAcpServer({
         if (method === ACP_METHODS.sessionList) {
             const list = await store.list?.({ cwd: params?.cwd });
             return resultOf(id, { sessions: Array.isArray(list) ? list : [] });
+        }
+
+        if (method === ACP_METHODS.sessionLoad || method === ACP_METHODS.sessionResume) {
+            const sessionId = String(params?.sessionId ?? '');
+            const resumed = method === ACP_METHODS.sessionResume;
+            const known = await store.load?.(sessionId, {
+                cwd: params?.cwd,
+                mcpServers: params?.mcpServers,
+                systemPrompt: params?.systemPrompt,
+            });
+            if (!known) return unknownSession(id, sessionId);
+            // The заголовок сессии — из закона проекта: клиент показывает его в списке.
+            if (known.title) {
+                notify(sessionId, { sessionUpdate: 'session_info_update', title: known.title });
+            }
+            // The `load` **replays** the history: the client sees the whole conversation
+            // again, as it was. The `resume` does not — the client continues the
+            // conversation, and the history is not shown twice.
+            if (!resumed) {
+                for (const entry of Array.isArray(known.history) ? known.history : []) {
+                    replayEntry(sessionId, entry);
+                }
+            }
+            const modes = modesOf(known.modes);
+            return resultOf(id, {
+                sessionId: known.sessionId,
+                ...(modes.availableModes.length ? { modes } : {}),
+            });
         }
 
         if (method === ACP_METHODS.sessionDelete) {
@@ -578,6 +612,44 @@ export function createAcpServer({
             method: ACP_METHODS.sessionUpdate,
             params: { sessionId, update },
         });
+    };
+
+    /**
+     * One exchange of the history comes back to the client.
+     *
+     * The history holds two kinds of lines: the words of the user and the words of the
+     * agent. The client sees them as they were — `user_message_chunk` and
+     * `agent_message_chunk` — so the conversation looks the same as it looked when it
+     * happened.
+     *
+     * The parts of the user (картинки, файлы) идут с текстом: клиент показывает то,
+     * что было приложено.
+     *
+     * @param {string} sessionId the session the exchange belongs to
+     * @param {object} entry the exchange of the history
+     * @returns {void}
+     * @ai.hint pure
+     */
+    const replayEntry = (sessionId, entry) => {
+        if (!isRecord(entry)) return;
+        const role = String(entry.role ?? '');
+        const messageId = acpMessageId(role === 'user' ? 'msg_user' : 'msg_agent');
+        const content = [];
+        for (const part of Array.isArray(entry.parts) ? entry.parts : []) {
+            const block = acpReplayContent(part);
+            if (block) content.push(block);
+        }
+        const text = String(entry.content ?? '');
+        if (text.trim() || !content.length) {
+            content.push(acpText(text));
+        }
+        if (role === 'user') {
+            notify(sessionId, { sessionUpdate: 'user_message_chunk', messageId, content });
+            return;
+        }
+        if (role === 'agent') {
+            notify(sessionId, { sessionUpdate: 'agent_message_chunk', messageId, content });
+        }
     };
 
     /**
