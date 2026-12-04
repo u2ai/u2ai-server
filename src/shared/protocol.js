@@ -118,14 +118,20 @@ export const CLIENT_TOOL_SEPARATOR = '__';
  * The events of a run.
  *
  * The names are the ones the extension reads: `text.delta` is the text of the answer,
- * `tool.exec.start` and `tool.exec.done` are the tools, `reasoning.delta` is the thinking of
+ * `tool.call.start` and `tool.call.done` are the tools, `reasoning.delta` is the thinking of
  * the model, and the rest is the life of the run.
+ *
+ * The names `tool.exec.start` and `tool.exec.done` are the frames of the bus — the tool
+ * call as the client of the bus sees it. They stay in the list: the extension of the
+ * house reads them.
  */
 export const EVENT_TYPES = Object.freeze([
-    'text.delta', 'text.done', 'reasoning.delta', 'tool.exec.start', 'tool.exec.done',
+    'text.delta', 'text.done', 'reasoning.delta', 'tool.call.start', 'tool.call.done',
+    'tool.exec.start', 'tool.exec.done',
     'warning', 'error', 'image.saved', 'image.progress', 'response.done',
     'approval.pending', 'question.pending', 'processing.held',
     'processing.claimed', 'processing.released', 'tool.request',
+    'subagent.start', 'subagent.status', 'subagent.done',
 ]);
 
 /**

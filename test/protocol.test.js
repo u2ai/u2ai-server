@@ -56,6 +56,10 @@ test('the events of a run carry the names the client reads', () => {
     for (const name of ['text.delta', 'tool.exec.start', 'tool.exec.done', 'reasoning.delta', 'warning', 'error', 'image.saved', 'response.done']) {
         assert.ok(EVENT_TYPES.includes(name), name);
     }
+    // The события вызова инструмента — ещё и под именем протокола: `tool.call.*`.
+    for (const name of ['tool.call.start', 'tool.call.done', 'subagent.start', 'subagent.done']) {
+        assert.ok(EVENT_TYPES.includes(name), name);
+    }
 });
 
 test('the window of the cursor has seven radii', () => {

@@ -22,6 +22,7 @@ import { defaultHome, homeConfigFile, homeMcpFile, serveFile } from './config/pa
 import { startServe, readServeRecord, pidAlive } from './server/serve.js';
 import { signRun } from './server/publish.js';
 import { createHub } from './server/u2ai.js';
+import { resolveModelRef } from './model/refs.js';
 import { createServerAgent } from './server/agent.js';
 import { createMcpServer, startHttpServer, newMcpToken } from './server/mcp.js';
 import { startStdioServer } from './server/stdio.js';
@@ -734,6 +735,11 @@ async function commandAcp(opts) {
         config,
         root: cwd,
         approve: config.server?.approve ?? 'ask',
+        // The модель агента: без неё субагент остаётся без модели и падает с
+        // «model configuration error».
+        model: resolveModelRef(config?.model ?? null, config, {
+            effort: config?.reasoning?.effort ?? null,
+        }),
     });
 
     const profile = createServerProfile({
@@ -742,6 +748,9 @@ async function commandAcp(opts) {
         root: cwd,
         approve: config.server?.approve ?? 'ask',
         agent,
+        model: resolveModelRef(config?.model ?? null, config, {
+            effort: config?.reasoning?.effort ?? null,
+        }),
     });
 
     const house = createAcpHouse({ root: cwd });
@@ -783,6 +792,11 @@ async function commandAcp(opts) {
         // The client closed the last session — the conversation is over, and the agent
         // stops: otherwise the process hangs and the editor waits for it forever.
         onEmpty: () => stop(),
+        // The отмена ребёнка: клиент присылает `session/cancel` с id ребёнка, а дом
+        // знает его по своему id — и отменяет нужный воркер.
+        cancelChild: async (homeId) => {
+            await profile.cancelChild?.(homeId);
+        },
     });
 
     // Транспорт: сообщения протокола — в stdout, всё остальное — в stderr.

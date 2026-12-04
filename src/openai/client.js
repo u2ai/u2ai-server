@@ -215,7 +215,14 @@ export async function createClient({ config, env = process.env, signal = null, o
             reducer.handle(event);
         }
         if (reducer.streamError) throw reducer.streamError;
-        return reducer.response;
+        const answer = reducer.response;
+        // The ответ из потока может прийти без `output` — тогда вызовы инструментов
+        // берутся из items'ов, которые редуктор собрал по ходу потока.
+        if (answer && (!Array.isArray(answer.output) || !answer.output.length)) {
+            const items = reducer.items ?? [];
+            if (items.length) return { ...answer, output: items };
+        }
+        return answer;
     }
 
     /**

@@ -26,7 +26,7 @@ import {
 } from '../src/acp/subagent.js';
 import { createAcpServer } from '../src/acp/server.js';
 import { createSessionStore } from '../src/acp/session.js';
-import { runAcpTurn } from '../src/acp/turn.js';
+import { runAcpTurn, acpRawInput } from '../src/acp/turn.js';
 
 /**
  * A profile that answers a turn with a fixed answer.
@@ -180,6 +180,57 @@ test('the child is announced only once', () => {
     const second = bridge.announce({ title: 'Investigator' });
     assert.equal(first.sessionId, second.sessionId);
     assert.equal(sent.length, 1);
+});
+
+test('one call of a tool is announced once', async () => {
+    // The вызов объявляется дважды: из потока модели и из `runTool`. Редактор увидит два
+    // вызова — и покажет две карточки одного и того же. Значит, второе объявление
+    // дополняет первое, а не начинает новое.
+    const sent = [];
+    const store = createSessionStore({ cwd: path.resolve('/tmp/project') });
+    const server = createAcpServer({
+        profile: profileOf({
+            ask: async ({ onEvent }) => {
+                onEvent({ type: 'tool.call.start', name: 'read_file', callId: 'fc_1' });
+                onEvent({ type: 'tool.call.start', name: 'read_file', callId: 'fc_1' });
+                onEvent({ type: 'tool.args.done', name: 'read_file', callId: 'fc_1', arguments: '{"path":"a.js"}' });
+                return { text: 'done' };
+            },
+        }),
+        sessions: store,
+        turn: runAcpTurn,
+    });
+    server.setTransport((message) => sent.push(message));
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: 1, clientCapabilities: {} },
+    });
+    const session = await store.create({ cwd: path.resolve('/tmp/project') });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    const calls = sent.filter((message) => message.params?.update?.sessionUpdate === 'tool_call');
+    assert.equal(calls.length, 1, 'the tool call must be announced once');
+    assert.equal(calls[0].params.update.toolCallId, 'fc_1');
+    // The аргументы приходят отдельным обновлением — и дополняют тот же вызов.
+    const updates = sent.filter((message) => message.params?.update?.sessionUpdate === 'tool_call_update');
+    assert.ok(updates.length >= 1);
+    assert.equal(updates[0].params.update.toolCallId, 'fc_1');
+    assert.deepEqual(updates[0].params.update.rawInput, { path: 'a.js' });
+});
+
+test('the arguments of a call are read as json', () => {
+    assert.deepEqual(acpRawInput('{"path":"a.js"}'), { path: 'a.js' });
+    assert.deepEqual(acpRawInput('[1,2]'), [1, 2]);
+    // The текст, который не json, остаётся текстом.
+    assert.equal(acpRawInput('просто слова'), 'просто слова');
+    assert.equal(acpRawInput(''), null);
+    assert.equal(acpRawInput(null), null);
 });
 
 test('the cancel of a child does not touch the parent', async () => {

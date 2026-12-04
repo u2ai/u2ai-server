@@ -185,19 +185,16 @@ export function createServerAgent({
             return;
         }
         if (type === 'tool.call.start') {
-            publish(run.id, {
-                type: 'tool.call.start',
-                name: event.name ?? null,
-                callId: event.callId ?? null,
-                itemId: event.itemId ?? null,
-            });
+            // The начало вызова объявляет `runTool` — здесь мы его **не** публикуем, иначе
+            // редактор увидит один вызов дважды. The аргументы приходят отдельно, через
+            // `tool.args.done`.
             return;
         }
         if (type === 'tool.args.done') {
             publish(run.id, {
                 type: 'tool.args.done',
                 name: event.name ?? null,
-                callId: event.callId ?? null,
+                callId: event.callId ?? event.itemId ?? null,
                 itemId: event.itemId ?? null,
                 arguments: event.arguments ?? null,
             });
@@ -267,13 +264,24 @@ export function createServerAgent({
      * @returns {Promise<{ ok: boolean, output: string, summary: string, changes: object[], error: string|null }>}
      * @ai.hint io
      */
-    const runTool = async (run, frame, name, args, signal, sink = null) => {
-        publish(run.id, {
-            type: 'tool.exec.start',
+    const runTool = async (run, frame, name, args, signal, sink = null, callId = null, observer = null) => {
+        // The начало вызова: без аргументов — они придут отдельно, через
+        // `tool.args.done`. The редактор покажет карточку вызова, когда аргументы дойдут.
+        const started = {
+            // The имя события — как в протоколе: `tool.call.start` и `tool.call.done`.
+            // Раньше здесь было `tool.exec.*` — и адаптер протокола их не слышал.
+            type: 'tool.call.start',
             name,
+            // The id вызова: без него редактор не может связать начало и конец
+            // одного вызова инструмента.
+            callId,
             category: TOOL_SPECS[name]?.category ?? null,
             risk: TOOL_SPECS[name]?.risk ?? null,
-        });
+        };
+        // The вызов уже объявлен событием `tool.call.start` из потока модели — но шина
+        // читает свои кадры, и они должны быть и у неё.
+        publish(run.id, started);
+        if (typeof observer === 'function') observer(started);
         let answer;
         try {
             answer = await hub.runTool(run.id, name, args, {
@@ -294,14 +302,17 @@ export function createServerAgent({
                 error: error?.message ?? String(error),
             };
         }
-        publish(run.id, {
-            type: 'tool.exec.done',
+        const done = {
+            type: 'tool.call.done',
             name,
+            callId,
             ok: Boolean(answer?.ok),
             summary: answer?.summary || (answer?.ok ? 'done' : 'failed'),
             changes: Array.isArray(answer?.changes) ? answer.changes : [],
             error: answer?.error ?? null,
-        });
+        };
+        publish(run.id, done);
+        if (typeof observer === 'function') observer(done);
         if (sink && Array.isArray(answer?.changes)) sink.push(...answer.changes);
         return {
             ok: Boolean(answer?.ok),
@@ -399,9 +410,20 @@ export function createServerAgent({
             : toolsOfRun(config, frame);
         // The mode of the session: он решает, чем живёт агент — его слова и его бюджет.
         const mode = String(request.mode ?? 'run');
-        const system = typeof request.instructions === 'string' && request.instructions.trim()
-            ? request.instructions
-            : RUN_INSTRUCTIONS;
+        // The правило делегирования: без него модель не знает, что работа может уйти
+        // в субагента. В прогоне шины оно есть, и в ходе протокола — тоже.
+        const base = rootOf(run, frame);
+        const skillCatalogue = buildSkillInstructions(await discoverSkills(base, {
+            extraDirs: skillsDirectory(config) ? [skillsDirectory(config)] : [],
+        }));
+        const handOver = tools.includes('subagent') ? subagentNote(SERVER_SUBAGENT_NAMES) : '';
+        const system = [
+            typeof request.instructions === 'string' && request.instructions.trim()
+                ? request.instructions
+                : RUN_INSTRUCTIONS,
+            skillCatalogue,
+            handOver,
+        ].filter(Boolean).join('\n\n');
         const maxTurns = Number.isSafeInteger(request.maxTurns) && request.maxTurns > 0
             ? request.maxTurns
             : (Number.isSafeInteger(config?.limits?.maxTurns) && config.limits.maxTurns > 0
@@ -460,8 +482,9 @@ export function createServerAgent({
                     input.push({ type: 'function_call_output', call_id: id, output: report });
                     continue;
                 }
-                const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes);
-                const id = call.callId ?? call.id ?? null;
+                const callId = call.callId ?? call.id ?? null;
+                const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes, callId, seen);
+                const id = callId;
                 input.push({
                     type: 'function_call',
                     call_id: id,
@@ -520,8 +543,9 @@ export function createServerAgent({
                     input.push({ type: 'function_call_output', call_id: id, output: report });
                     continue;
                 }
-                const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes);
-                const id = call.callId ?? call.id ?? null;
+                const callId = call.callId ?? call.id ?? null;
+                const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes, callId);
+                const id = callId;
                 input.push({
                     type: 'function_call',
                     call_id: id,

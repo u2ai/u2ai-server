@@ -199,12 +199,26 @@ export function buildResponsesBody({
  */
 export function extractToolCalls(raw) {
     const out = [];
-    for (const item of Array.isArray(raw?.output) ? raw.output : []) {
+    // The ответ приходит целиком — с `output`. Но если ответ собрался из потока и
+    // `output` в нём нет, вызовы берутся из items'ов: тот же список, но по порядку.
+    const source = Array.isArray(raw?.output) && raw.output.length
+        ? raw.output
+        : (Array.isArray(raw?.items) ? raw.items : []);
+    for (const item of source) {
         if (item?.type !== 'function_call') continue;
         const rawArgs = textOf(item.arguments) || '{}';
         let args = {};
         try { args = JSON.parse(rawArgs); } catch { args = {}; }
-        out.push({ id: item.id ?? null, callId: item.call_id ?? null, name: textOf(item.name), arguments: args, raw: rawArgs });
+        out.push({
+            id: item.id ?? null,
+            // The id вызова: **`item.id`** — он стабилен от `output_item.added` до
+            // `output_item.done`. A `call_id` приходит только в финальном item, и он
+            // другой — так начало и конец вызова не сошлись бы.
+            callId: item.id ?? item.call_id ?? null,
+            name: textOf(item.name),
+            arguments: args,
+            raw: rawArgs,
+        });
     }
     return out;
 }
@@ -354,7 +368,16 @@ export function createStreamReducer({ emit = () => {} } = {}) {
                 const item = event.item ?? {};
                 items.set(event.output_index, item);
                 if (item.type === 'function_call') {
-                    notify({ type: 'tool.call.start', itemId: item.id ?? null, name: item.name ?? null, callId: item.call_id ?? null });
+                    notify({
+                        type: 'tool.call.start',
+                        itemId: item.id ?? null,
+                        name: item.name ?? null,
+                        // The id вызова: **`item.id`** — он стабилен от
+                        // `output_item.added` до `output_item.done`. A `call_id` приходит
+                        // только в финальном item, и он другой — так начало и конец
+                        // вызова не сошлись бы.
+                        callId: item.id ?? item.call_id ?? null,
+                    });
                 } else if (item.type === 'reasoning') {
                     notify({ type: 'reasoning.start', itemId: item.id ?? null });
                 } else if (item.type === 'message') {
@@ -396,9 +419,13 @@ export function createStreamReducer({ emit = () => {} } = {}) {
                 break;
             }
             case 'response.function_call_arguments.done': {
-                const item = items.get(event.output_index);
+                const item = items.get(event.output_index) ?? {};
                 notify({
-                    type: 'tool.args.done', itemId: event.item_id ?? null, name: event.name ?? item?.name ?? null,
+                    type: 'tool.args.done',
+                    itemId: event.item_id ?? null,
+                    // The id вызова: тот же, что и в начале — `item_id` вызова.
+                    callId: event.item_id ?? item?.id ?? null,
+                    name: event.name ?? item?.name ?? null,
                     arguments: event.arguments ?? argsByItem.get(event.item_id) ?? '',
                 });
                 break;

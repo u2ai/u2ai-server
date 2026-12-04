@@ -212,9 +212,11 @@ test('the tools of the run go through the hub', async () => {
     assert.equal(hub.tools.length, 1);
     assert.equal(hub.tools[0].name, 'read_file');
     assert.deepEqual(hub.tools[0].args, { path: 'notes.md' });
-    assert.equal(eventsOf(hub, 'tool.exec.start')[0].name, 'read_file');
-    assert.equal(eventsOf(hub, 'tool.exec.done')[0].ok, true);
-    assert.equal(eventsOf(hub, 'tool.exec.done')[0].summary, 'read 1 file');
+    // The события вызова инструмента зовутся как в протоколе: `tool.call.start` и
+    // `tool.call.done`.
+    assert.equal(eventsOf(hub, 'tool.call.start')[0].name, 'read_file');
+    assert.equal(eventsOf(hub, 'tool.call.done')[0].ok, true);
+    assert.equal(eventsOf(hub, 'tool.call.done')[0].summary, 'read 1 file');
     assert.equal(eventsOf(hub, 'text.done')[0].text, 'the file says hello');
     assert.equal(hub.finished[0].status, 'completed');
 });
@@ -249,7 +251,9 @@ test('the answer of a tool goes back to the model', async () => {
     const second = client.calls[1];
     const output = second.input.find((item) => item.type === 'function_call_output');
     assert.equal(output.output, 'the content of the file');
-    assert.equal(output.call_id, 'call_0');
+    // The id вызова — это `item.id` вызова: он стабилен от начала до конца, а `call_id`
+    // приходит только в финальном item и другой.
+    assert.equal(output.call_id, 'fc_0');
 });
 
 test('a client may ask for no tools at all', async () => {
