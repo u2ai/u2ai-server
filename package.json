@@ -1,5 +1,5 @@
 {
-  "name": "@u2ai/server",
+  "name": "@u2ai/serve",
   "version": "0.3.0",
   "description": "Agent service and server: an MCP server with tools, a bus for editor extensions, and a completion bridge.",
   "type": "module",
