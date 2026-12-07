@@ -81,7 +81,7 @@ export {
     snapEffort,
     contextBytes,
     maxOutputFor,
-} from './model/profiles.js';
+} from '@u2ai/shared/model';
 export {
     FAMILY_PREFIX,
     GROUP_PREFIX,

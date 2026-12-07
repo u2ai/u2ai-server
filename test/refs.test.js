@@ -36,8 +36,12 @@ test('a family answers with the cheapest member that takes the effort', () => {
         ...config,
         modelFamilies: { mixed: ['openai/gpt-6.1-terra', 'openai/gpt-6.1-sol'] },
     };
+    // **The Terra takes every level.** Its card names six of them, from `none` to `max`,
+    // and it is the cheapest member of the family — so it answers whatever the run asks
+    // for, and the house does not pay twice for the same work.
     assert.equal(resolveModelRef('family:mixed', ladder, { effort: 'high' }), 'openai/gpt-6.1-terra');
-    assert.equal(resolveModelRef('family:mixed', ladder, { effort: 'xhigh' }), 'openai/gpt-6.1-sol');
+    assert.equal(resolveModelRef('family:mixed', ladder, { effort: 'xhigh' }), 'openai/gpt-6.1-terra');
+    assert.equal(resolveModelRef('family:mixed', ladder, { effort: 'max' }), 'openai/gpt-6.1-terra');
 });
 
 test('a reference names a group only with the prefix', () => {

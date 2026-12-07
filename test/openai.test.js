@@ -41,7 +41,7 @@ import { fallbackChain, fallbackModels, fallbackWorthy, modelRefusal } from '../
 import { resolveBackends } from '../src/openai/client.js';
 import { buildDecisionBody, parseDecisionAnswer, validateDecisionQuestions } from '../src/openai/decision.js';
 import { buildBatchJsonl, parseBatchResults, batchEndpointFor } from '../src/openai/batch.js';
-import { getModelProfile, snapEffort, contextBytes, maxOutputFor } from '../src/model/profiles.js';
+import { getModelProfile, snapEffort, contextBytes, maxOutputFor } from '@u2ai/shared/model';
 import { defaults } from '../src/config/defaults.js';
 
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
