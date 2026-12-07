@@ -31,7 +31,7 @@
 
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { normalizeTags } from './tags.js';
+import { normalizeTags } from '@u2ai/shared/assets-tags';
 
 /**
  * The instructions of the namer of the tags.

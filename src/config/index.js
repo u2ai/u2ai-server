@@ -12,7 +12,7 @@
  */
 
 import { fromEnv, envConfigPath } from './env.js';
-import { isRecord, deepMerge } from './merge.js';
+import { isRecord, deepMerge } from '@u2ai/shared/config-merge';
 import { KiB } from './constants.js';
 import { defaults, cloneDefaults, defaultConfigText } from './defaults.js';
 import { readConfigFile, writeConfigFile, readMcpFile, expandPlaceholders, mergeSources } from './parser.js';
@@ -30,7 +30,7 @@ import {
   ensureHomeDir,
 } from './paths.js';
 import { validateConfig } from './validate.js';
-import { resolveModelRef } from '../model/refs.js';
+import { resolveModelRef } from '@u2ai/shared/model-refs';
 
 export {
   defaults,

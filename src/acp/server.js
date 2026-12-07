@@ -47,12 +47,12 @@ import {
     acpStopReasonOf,
     acpText,
     acpToolCallContent,
-} from './protocol.js';
-import { createProfile } from './profile.js';
-import { runAcpTurn, acpMessageId } from './turn.js';
-import { acpPermissionOutcome, acpPermissionRequest } from './permissions.js';
-import { createSubagentBridge } from './subagent.js';
-import { acpPathToRelative } from './paths.js';
+} from '@u2ai/shared/acp-protocol';
+import { createProfile } from '@u2ai/shared/acp-profile';
+import { runAcpTurn, acpMessageId } from '@u2ai/shared/acp-turn';
+import { acpPermissionOutcome, acpPermissionRequest } from '@u2ai/shared/acp-permissions';
+import { createSubagentBridge } from '@u2ai/shared/acp-subagent';
+import { acpPathToRelative } from '@u2ai/shared/acp-paths';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 

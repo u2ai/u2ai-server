@@ -19,9 +19,9 @@ import { test } from 'node:test';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createSessionStore } from '../src/acp/session.js';
-import { acpProxyFromConnections } from '../src/acp/proxy.js';
-import { acpToolCatalog } from '../src/acp/tools.js';
+import { createSessionStore } from '@u2ai/shared/acp-session';
+import { acpProxyFromConnections } from '@u2ai/shared/acp-proxy';
+import { acpToolCatalog } from '@u2ai/shared/acp-tools';
 import { connectServer } from '../src/client/proxy.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));

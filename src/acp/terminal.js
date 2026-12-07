@@ -31,7 +31,7 @@
  * @ai.hint io
  */
 
-import { ACP_METHODS } from './protocol.js';
+import { ACP_METHODS } from '@u2ai/shared/acp-protocol';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 

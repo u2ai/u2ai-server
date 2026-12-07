@@ -24,7 +24,7 @@
 
 import { COMPLETION_WINDOWS, MAX_COMPLETION_CONTEXT_BYTES, MAX_COMPLETION_FRAME_BYTES } from '../shared/protocol.js';
 import { parseResponse } from '../openai/responses.js';
-import { resolveModelRef } from '../model/refs.js';
+import { resolveModelRef } from '@u2ai/shared/model-refs';
 
 /** A line over this size is not sent to the model: it is usually a blob, not code. */
 export const MAX_LINE_BYTES = 512 * 1024;

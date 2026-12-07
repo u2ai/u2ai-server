@@ -17,10 +17,10 @@
 
 import { main } from '../cli.js';
 import { parseArgv } from './parser.js';
-import { createInputState } from './input-state.js';
-import { createFrame, FRAME, isFrame, questionId } from './protocol.js';
+import { createInputState } from '@u2ai/shared/cli-input-state';
+import { createFrame, FRAME, isFrame, questionId } from '@u2ai/shared/cli-protocol';
 import { createPlainRenderer, createRenderer, detectMode } from './renderer.js';
-import { sanitizeText } from './stdio.js';
+import { sanitizeText } from '@u2ai/shared/cli-stdio';
 
 /**
  * Create the operator channel of a worker.

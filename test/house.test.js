@@ -37,7 +37,7 @@ import {
 } from '@u2ai/shared/house';
 import { RUN_STATE_FILE, changesRel, publishServer, signRun, writeRunState } from '../src/server/publish.js';
 import { homeLayout, homeRunDir, homeTmpDir } from '../src/config/paths.js';
-import { createAccess } from '../src/access/index.js';
+import { createAccess } from '@u2ai/shared/access';
 import { writeTextFile } from '../src/tools/filesystem.js';
 
 /**

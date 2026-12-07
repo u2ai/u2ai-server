@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createServerProfile, SERVER_MODES } from '../src/acp/profile-server.js';
-import { ACP_MODE_KINDS } from '../src/acp/protocol.js';
+import { ACP_MODE_KINDS } from '@u2ai/shared/acp-protocol';
 
 /**
  * A profile of the server without the bus.

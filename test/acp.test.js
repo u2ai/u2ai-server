@@ -25,34 +25,34 @@ import {
     acpPermissionKind,
     acpStopReasonOf,
     acpToolCallContent,
-} from '../src/acp/protocol.js';
-import { startAcpStdio } from '../src/acp/stdio.js';
-import { createAcpServer } from '../src/acp/server.js';
-import { createProfile, isProfile, checkProfile } from '../src/acp/profile.js';
-import { createSessionStore, acpSessionId, acpSessionState } from '../src/acp/session.js';
-import { runAcpTurn, acpPromptText, acpMessageId } from '../src/acp/turn.js';
+} from '@u2ai/shared/acp-protocol';
+import { startAcpStdio } from '@u2ai/shared/acp-stdio';
+import { createAcpServer } from '@u2ai/shared/acp-server';
+import { createProfile, isProfile, checkProfile } from '@u2ai/shared/acp-profile';
+import { createSessionStore, acpSessionId, acpSessionState } from '@u2ai/shared/acp-session';
+import { runAcpTurn, acpPromptText, acpMessageId } from '@u2ai/shared/acp-turn';
 import {
     acpPermissionOutcome,
     acpPermissionRequest,
     acpRememberKey,
     createPermissionMemory,
-} from '../src/acp/permissions.js';
-import { acpPathInRoot, acpPathToRelative, acpRelativeToAbsolute } from '../src/acp/paths.js';
-import { acpTerminalLevel, createTerminalBridge } from '../src/acp/terminal.js';
-import { acpCallTool, acpToolCatalog, acpToolDefinition } from '../src/acp/tools.js';
+} from '@u2ai/shared/acp-permissions';
+import { acpPathInRoot, acpPathToRelative, acpRelativeToAbsolute } from '@u2ai/shared/acp-paths';
+import { acpTerminalLevel, createTerminalBridge } from '@u2ai/shared/acp-terminal';
+import { acpCallTool, acpToolCatalog, acpToolDefinition } from '@u2ai/shared/acp-tools';
 import {
     acpMcpEntries,
     acpMcpToolName,
     acpProxyFromConnections,
     acpSafeServerName,
-} from '../src/acp/proxy.js';
+} from '@u2ai/shared/acp-proxy';
 import {
     ACP_HISTORY_FILE,
     ACP_SESSION_STATE_FILE,
     acpHistoryFile,
     acpSessionStateFile,
     createAcpHouse,
-} from '../src/acp/house.js';
+} from '@u2ai/shared/acp-house';
 import { createServerProfile, SERVER_MODES, serverMode } from '../src/acp/profile-server.js';
 import { createHub } from '../src/server/u2ai.js';
 import { createServerAgent } from '../src/server/agent.js';

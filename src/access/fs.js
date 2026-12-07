@@ -35,7 +35,7 @@
  */
 
 import path from 'node:path';
-import { resolveInside, isInside, isForbiddenDirName, isProtectedFileName, NOISY_DIRS, toPosix } from './paths.js';
+import { resolveInside, isInside, isForbiddenDirName, isProtectedFileName, NOISY_DIRS, toPosix } from '@u2ai/shared/access-paths';
 
 /** The limits of the reads and the writes. */
 export const ACCESS_LIMITS = Object.freeze({

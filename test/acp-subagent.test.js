@@ -23,10 +23,10 @@ import path from 'node:path';
 import {
     acpChildSessionId,
     createSubagentBridge,
-} from '../src/acp/subagent.js';
-import { createAcpServer } from '../src/acp/server.js';
-import { createSessionStore } from '../src/acp/session.js';
-import { runAcpTurn, acpRawInput } from '../src/acp/turn.js';
+} from '@u2ai/shared/acp-subagent';
+import { createAcpServer } from '@u2ai/shared/acp-server';
+import { createSessionStore } from '@u2ai/shared/acp-session';
+import { runAcpTurn, acpRawInput } from '@u2ai/shared/acp-turn';
 
 /**
  * A profile that answers a turn with a fixed answer.

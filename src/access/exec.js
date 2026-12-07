@@ -23,7 +23,7 @@
  */
 
 import path from 'node:path';
-import { resolveInside } from './paths.js';
+import { resolveInside } from '@u2ai/shared/access-paths';
 
 /** The limits of the commands. */
 export const EXEC_LIMITS = Object.freeze({

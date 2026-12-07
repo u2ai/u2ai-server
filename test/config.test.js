@@ -14,7 +14,7 @@ import path from 'node:path';
 import { loadConfig, ensureConfigFile, redactConfig } from '../src/config/index.js';
 import { defaults, defaultConfigText } from '../src/config/defaults.js';
 import { fromEnv } from '../src/config/env.js';
-import { deepMerge } from '../src/config/merge.js';
+import { deepMerge } from '@u2ai/shared/config-merge';
 import { expandPlaceholders, readConfigFile } from '../src/config/parser.js';
 import { defaultHome, homeConfigFile, homeMcpFile, serveFile } from '../src/config/paths.js';
 import { validateConfig } from '../src/config/validate.js';

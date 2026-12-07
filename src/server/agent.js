@@ -32,7 +32,7 @@ import { createClient } from '../openai/client.js';
 import { parseResponse, textPart, imagePart } from '../openai/responses.js';
 import { TOOL_NAMES, TOOL_SPECS, toolAllowed, toolDefinitions } from '../tools/tools.js';
 import { signRun } from './publish.js';
-import { resolveModelRef } from '../model/refs.js';
+import { resolveModelRef } from '@u2ai/shared/model-refs';
 import { buildSkillInstructions, discoverSkills, skillsDirectory } from '../agent/skills.js';
 import { SERVER_SUBAGENT_NAMES, subagentNote, createSubagentSpawner } from '../agent/subagent.js';
 import { VISION_INSTRUCTIONS } from '@u2ai/shared/vision';

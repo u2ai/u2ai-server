@@ -21,11 +21,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, rm } from 'node:fs/promises';
 
-import { createAcpServer } from '../src/acp/server.js';
-import { createSessionStore } from '../src/acp/session.js';
+import { createAcpServer } from '@u2ai/shared/acp-server';
+import { createSessionStore } from '@u2ai/shared/acp-session';
 import { createServerProfile } from '../src/acp/profile-server.js';
-import { createProfile } from '../src/acp/profile.js';
-import { runAcpTurn } from '../src/acp/turn.js';
+import { createProfile } from '@u2ai/shared/acp-profile';
+import { runAcpTurn } from '@u2ai/shared/acp-turn';
 import { createServerAgent } from '../src/server/agent.js';
 
 /**

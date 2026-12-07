@@ -26,7 +26,7 @@
  */
 
 import { TOOL_NAMES, TOOL_SPECS, toolAllowed } from '../tools/tools.js';
-import { createProfile } from './profile.js';
+import { createProfile } from '@u2ai/shared/acp-profile';
 
 /**
  * The modes of the server: the ways the agent may work.
@@ -239,7 +239,7 @@ export function createServerProfile({
         // буфер, и агент спрашивает его. Остальное — через шину.
         const canUseClient = typeof clientAsk === 'function' && typeof clientHasCapability === 'function';
         if (canUseClient) {
-            const { acpCallTool } = await import('./tools.js');
+            const { acpCallTool } = await import('@u2ai/shared/acp-tools');
             return await acpCallTool({ name, arguments: args }, {
                 profile: { call: callThroughBus },
                 root: base,

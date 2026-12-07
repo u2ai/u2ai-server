@@ -22,12 +22,12 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, rm } from 'node:fs/promises';
 
-import { createAcpServer } from '../src/acp/server.js';
-import { createSessionStore } from '../src/acp/session.js';
-import { createAcpHouse } from '../src/acp/house.js';
-import { runAcpTurn } from '../src/acp/turn.js';
-import { createProfile } from '../src/acp/profile.js';
-import { ACP_ERROR } from '../src/acp/protocol.js';
+import { createAcpServer } from '@u2ai/shared/acp-server';
+import { createSessionStore } from '@u2ai/shared/acp-session';
+import { createAcpHouse } from '@u2ai/shared/acp-house';
+import { runAcpTurn } from '@u2ai/shared/acp-turn';
+import { createProfile } from '@u2ai/shared/acp-profile';
+import { ACP_ERROR } from '@u2ai/shared/acp-protocol';
 
 /**
  * A profile that answers with one word and remembers nothing.

@@ -20,7 +20,7 @@
  */
 
 import { resolveInside } from '../agent/access.js';
-import { createAccess } from '../access/index.js';
+import { createAccess } from '@u2ai/shared/access';
 import { listFiles, readTextFile, writeTextFile } from './filesystem.js';
 
 /**

@@ -17,11 +17,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, rm } from 'node:fs/promises';
 
-import { createAcpServer } from '../src/acp/server.js';
-import { createSessionStore } from '../src/acp/session.js';
-import { createProfile } from '../src/acp/profile.js';
-import { runAcpTurn } from '../src/acp/turn.js';
-import { ACP_COMMANDS, acpCommandOf } from '../src/acp/protocol.js';
+import { createAcpServer } from '@u2ai/shared/acp-server';
+import { createSessionStore } from '@u2ai/shared/acp-session';
+import { createProfile } from '@u2ai/shared/acp-profile';
+import { runAcpTurn } from '@u2ai/shared/acp-turn';
+import { ACP_COMMANDS, acpCommandOf } from '@u2ai/shared/acp-protocol';
 
 /**
  * A project directory for one test.

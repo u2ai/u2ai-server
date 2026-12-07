@@ -31,8 +31,8 @@
 
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { openAssetsStore } from './store.js';
-import { autoTagsFor } from './autotags.js';
+import { openAssetsStore } from '@u2ai/shared/assets-store';
+import { autoTagsFor } from '@u2ai/shared/assets-autotags';
 
 /**
  * The ways the bytes of an asset are given.
@@ -93,7 +93,7 @@ export function assetTools({ cwd = process.cwd(), config = null, env = process.e
      */
     const open = async () => {
         if (store) return store;
-        const { openAssetsStore } = await import('./store.js');
+        const { openAssetsStore } = await import('@u2ai/shared/assets-store');
         return await openAssetsStore({ home, env });
     };
 

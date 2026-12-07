@@ -22,7 +22,7 @@
  * @ai.hint io
  */
 
-import { ACP_ERROR } from './protocol.js';
+import { ACP_ERROR } from '@u2ai/shared/acp-protocol';
 
 /**
  * The answer of an error of JSON-RPC.

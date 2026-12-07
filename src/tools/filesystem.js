@@ -30,7 +30,7 @@ import {
     open,
 } from 'node:fs/promises';
 import { resolveInside, isForbiddenDirName, isProtectedFileName, NOISY_DIRS } from '../agent/access.js';
-import { createAccess } from '../access/index.js';
+import { createAccess } from '@u2ai/shared/access';
 import { formatBytes } from '../shared/format.js';
 import { writeFileAtomic } from '@u2ai/shared/house';
 

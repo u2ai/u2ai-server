@@ -32,7 +32,7 @@ import {
 } from './filesystem.js';
 import { runCommand, runProgram, scriptLaunch, SHELLS } from './terminal.js';
 import { resolveInside } from '../agent/access.js';
-import { createAccess } from '../access/index.js';
+import { createAccess } from '@u2ai/shared/access';
 import { sniffType } from '@u2ai/shared/data-urls';
 import { readFile } from 'node:fs/promises';
 import { scanWorkspace, formatWorkspace } from './context.js';
@@ -40,8 +40,8 @@ import { collectRoleContext } from '../agent/context.js';
 import { readSkill, skillsDirectory } from '../agent/skills.js';
 import { suggest } from './suggest.js';
 import { screenshotPage } from './browser.js';
-import { createCodeModeRunner } from '../agent/code-mode.js';
-import { repairProgram } from '../agent/code-repair.js';
+import { createCodeModeRunner } from '@u2ai/shared/agent-code-mode';
+import { repairProgram } from '@u2ai/shared/code-repair';
 import { accessFacilities, accessFacilityDescriptions } from '@u2ai/shared/facility';
 
 /** The categories of the tools: they drive the approval. */

@@ -28,7 +28,7 @@ import {
     isForbiddenDirName,
     NOISY_DIRS,
     createPathAccess,
-} from '../access/paths.js';
+} from '@u2ai/shared/access-paths';
 
 export { resolveInside, isInside, toPosix, isProtectedFileName, isForbiddenDirName, NOISY_DIRS };
 

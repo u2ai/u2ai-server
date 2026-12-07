@@ -30,10 +30,10 @@
 
 import path from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
-import { openAssetsDb } from './db.js';
-import { hashBytes, readBlob, removeBlob, storeBlob } from './blobs.js';
-import { normalizeTags } from './tags.js';
-import { defaultAssetsHome, ensureAssetsHome } from './paths.js';
+import { openAssetsDb } from '@u2ai/shared/assets-db';
+import { hashBytes, readBlob, removeBlob, storeBlob } from '@u2ai/shared/assets-blobs';
+import { normalizeTags } from '@u2ai/shared/assets-tags';
+import { defaultAssetsHome, ensureAssetsHome } from '@u2ai/shared/assets-paths';
 
 /**
  * The kind of an asset, by the extension of its name.

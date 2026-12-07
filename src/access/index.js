@@ -22,12 +22,12 @@
  */
 
 import path from 'node:path';
-import { createFileSystem, ACCESS_LIMITS } from './fs.js';
-import { createCommandRunner, EXEC_LIMITS } from './exec.js';
-import { createNativeFileSystem, createNativeExecutor } from './native.js';
+import { createFileSystem, ACCESS_LIMITS } from '@u2ai/shared/access-fs';
+import { createCommandRunner, EXEC_LIMITS } from '@u2ai/shared/access-exec';
+import { createNativeFileSystem, createNativeExecutor } from '@u2ai/shared/access-native';
 
 export { ACCESS_LIMITS, EXEC_LIMITS };
-export { resolveInside, isInside, toPosix, NOISY_DIRS } from './paths.js';
+export { resolveInside, isInside, toPosix, NOISY_DIRS } from '@u2ai/shared/access-paths';
 
 /**
  * Create the access of one root.

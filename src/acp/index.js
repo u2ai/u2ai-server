@@ -45,32 +45,32 @@ export {
     acpText,
     acpContentBlock,
     acpToolCallContent,
-} from './protocol.js';
-export { startAcpStdio } from './stdio.js';
-export { createAcpServer } from './server.js';
-export { createProfile, isProfile, checkProfile, PROFILE_FIELDS } from './profile.js';
-export { createSessionStore, acpSessionId, acpSessionState } from './session.js';
-export { runAcpTurn, acpPromptText, acpMessageId } from './turn.js';
+} from '@u2ai/shared/acp-protocol';
+export { startAcpStdio } from '@u2ai/shared/acp-stdio';
+export { createAcpServer } from '@u2ai/shared/acp-server';
+export { createProfile, isProfile, checkProfile, PROFILE_FIELDS } from '@u2ai/shared/acp-profile';
+export { createSessionStore, acpSessionId, acpSessionState } from '@u2ai/shared/acp-session';
+export { runAcpTurn, acpPromptText, acpMessageId } from '@u2ai/shared/acp-turn';
 export {
     acpPermissionRequest,
     acpPermissionOutcome,
     createPermissionMemory,
     acpRememberKey,
-} from './permissions.js';
-export { acpPathToRelative, acpRelativeToAbsolute, acpPathInRoot } from './paths.js';
-export { acpTerminalLevel, createTerminalBridge } from './terminal.js';
-export { acpToolDefinition, acpToolCatalog, acpCallTool } from './tools.js';
+} from '@u2ai/shared/acp-permissions';
+export { acpPathToRelative, acpRelativeToAbsolute, acpPathInRoot } from '@u2ai/shared/acp-paths';
+export { acpTerminalLevel, createTerminalBridge } from '@u2ai/shared/acp-terminal';
+export { acpToolDefinition, acpToolCatalog, acpCallTool } from '@u2ai/shared/acp-tools';
 export {
     acpMcpEntries,
     acpMcpToolName,
     acpProxyFromConnections,
     acpSafeServerName,
-} from './proxy.js';
+} from '@u2ai/shared/acp-proxy';
 export {
     ACP_SESSION_STATE_FILE,
     ACP_HISTORY_FILE,
     acpSessionStateFile,
     acpHistoryFile,
     createAcpHouse,
-} from './house.js';
+} from '@u2ai/shared/acp-house';
 export { createServerProfile, SERVER_MODES } from './profile-server.js';

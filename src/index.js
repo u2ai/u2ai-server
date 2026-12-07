@@ -92,7 +92,7 @@ export {
     resolveModelRef,
     familyLadder,
     groupLadder,
-} from './model/refs.js';
+} from '@u2ai/shared/model-refs';
 
 export {
     PROTOCOL_VERSION,
@@ -208,34 +208,34 @@ export {
     acpText,
     acpContentBlock,
     acpToolCallContent,
-} from './acp/protocol.js';
-export { startAcpStdio } from './acp/stdio.js';
-export { createAcpServer } from './acp/server.js';
-export { createProfile, isProfile, checkProfile, PROFILE_FIELDS } from './acp/profile.js';
-export { createSessionStore, acpSessionId, acpSessionState } from './acp/session.js';
-export { runAcpTurn, acpPromptText, acpMessageId } from './acp/turn.js';
+} from '@u2ai/shared/acp-protocol';
+export { startAcpStdio } from '@u2ai/shared/acp-stdio';
+export { createAcpServer } from '@u2ai/shared/acp-server';
+export { createProfile, isProfile, checkProfile, PROFILE_FIELDS } from '@u2ai/shared/acp-profile';
+export { createSessionStore, acpSessionId, acpSessionState } from '@u2ai/shared/acp-session';
+export { runAcpTurn, acpPromptText, acpMessageId } from '@u2ai/shared/acp-turn';
 export {
     acpPermissionRequest,
     acpPermissionOutcome,
     createPermissionMemory,
     acpRememberKey,
-} from './acp/permissions.js';
-export { acpPathToRelative, acpRelativeToAbsolute, acpPathInRoot } from './acp/paths.js';
-export { acpTerminalLevel, createTerminalBridge } from './acp/terminal.js';
-export { acpToolDefinition, acpToolCatalog, acpCallTool } from './acp/tools.js';
+} from '@u2ai/shared/acp-permissions';
+export { acpPathToRelative, acpRelativeToAbsolute, acpPathInRoot } from '@u2ai/shared/acp-paths';
+export { acpTerminalLevel, createTerminalBridge } from '@u2ai/shared/acp-terminal';
+export { acpToolDefinition, acpToolCatalog, acpCallTool } from '@u2ai/shared/acp-tools';
 export {
     acpMcpEntries,
     acpMcpToolName,
     acpProxyFromConnections,
     acpSafeServerName,
-} from './acp/proxy.js';
+} from '@u2ai/shared/acp-proxy';
 export {
     ACP_SESSION_STATE_FILE,
     ACP_HISTORY_FILE,
     acpSessionStateFile,
     acpHistoryFile,
     createAcpHouse,
-} from './acp/house.js';
+} from '@u2ai/shared/acp-house';
 
 export {
     NOISY_DIRS,
@@ -245,10 +245,10 @@ export {
     isInside,
     resolveInside,
 } from './agent/access.js';
-export { createAccess, ACCESS_LIMITS, EXEC_LIMITS } from './access/index.js';
-export { createPathAccess, DEFAULT_MESSAGES } from './access/paths.js';
-export { createNativeBackend, createNativeFileSystem, createNativeExecutor } from './access/native.js';
-export { createMemoryBackend, createMemoryFileSystem, createMemoryExecutor } from './access/memory.js';
+export { createAccess, ACCESS_LIMITS, EXEC_LIMITS } from '@u2ai/shared/access';
+export { createPathAccess, DEFAULT_MESSAGES } from '@u2ai/shared/access-paths';
+export { createNativeBackend, createNativeFileSystem, createNativeExecutor } from '@u2ai/shared/access-native';
+export { createMemoryBackend, createMemoryFileSystem, createMemoryExecutor } from '@u2ai/shared/access-memory';
 
 // --- the shared memory, the protocol, the worker and the ramdisk of the house -------------
 export {
@@ -307,7 +307,7 @@ export {
     codeModeInstruction,
     createCodeModeRunner,
     codeModeBudgetFor,
-} from './agent/code-mode.js';
+} from '@u2ai/shared/agent-code-mode';
 export {
     SERVER_WORKER_ENTRY,
     runServerWorker,

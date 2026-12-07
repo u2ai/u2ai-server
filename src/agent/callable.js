@@ -20,7 +20,7 @@
 import { createClient } from '../openai/client.js';
 import { parseResponse } from '../openai/responses.js';
 import { collectRoleContext } from './context.js';
-import { resolveModelRef } from '../model/refs.js';
+import { resolveModelRef } from '@u2ai/shared/model-refs';
 
 /** The instructions of a callable: answer the task, change nothing. */
 export const CALLABLE_INSTRUCTIONS = 'Answer the task of the caller with the context of the project. Read the context, change nothing, and answer with the result.';

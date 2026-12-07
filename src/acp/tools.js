@@ -29,8 +29,8 @@
  * @ai.hint pure
  */
 
-import { acpKindOf, ACP_METHODS } from './protocol.js';
-import { acpPathToRelative } from './paths.js';
+import { acpKindOf, ACP_METHODS } from '@u2ai/shared/acp-protocol';
+import { acpPathToRelative } from '@u2ai/shared/acp-paths';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
