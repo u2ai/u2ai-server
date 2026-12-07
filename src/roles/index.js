@@ -24,7 +24,7 @@
  */
 
 import { parseResponse, textPart } from '../openai/responses.js';
-import { assetPart, scrubDataUrls } from '../shared/data-urls.js';
+import { assetPart, scrubDataUrls } from '@u2ai/shared/data-urls';
 import { resolveModelRef, rankPath } from '../model/refs.js';
 import { toolDefinitions, toolCategory } from '../tools/tools.js';
 import { collectRoleContext } from '../agent/context.js';

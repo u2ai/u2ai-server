@@ -12,7 +12,7 @@
  */
 
 import { ApiError } from './http.js';
-import { MAX_ASSET_BYTES, assetPart, scrubDataUrls, scrubItems } from '../shared/data-urls.js';
+import { MAX_ASSET_BYTES, assetPart, scrubDataUrls, scrubItems } from '@u2ai/shared/data-urls';
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const textOf = (value) => (typeof value === 'string' ? value : '');

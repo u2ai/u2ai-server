@@ -32,7 +32,7 @@ import {
 import { resolveInside, isForbiddenDirName, isProtectedFileName, NOISY_DIRS } from '../agent/access.js';
 import { createAccess } from '../access/index.js';
 import { formatBytes } from '../shared/format.js';
-import { writeFileAtomic } from '../shared/house.js';
+import { writeFileAtomic } from '@u2ai/shared/house';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 

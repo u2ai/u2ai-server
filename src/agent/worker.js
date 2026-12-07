@@ -24,7 +24,7 @@
  * @ai.hint io
  */
 
-import { readSharedBlock } from '../shared/house/shared.js';
+import { readSharedBlock } from '@u2ai/shared/shared';
 
 /**
  * The tools the worker of the server may call.

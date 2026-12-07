@@ -34,7 +34,7 @@
 
 import { stat } from 'node:fs/promises';
 import { runServerWorker } from './worker-runner.js';
-import { createSharedBlock, sharedAvailable } from '../shared/house/shared.js';
+import { createSharedBlock, sharedAvailable } from '@u2ai/shared/shared';
 import { resolveBackends } from '../openai/client.js';
 
 /**

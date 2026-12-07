@@ -36,9 +36,9 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runWorkerCycle, spawnWorker, workerMain, workerEntry } from '../shared/house/worker.js';
+import { runWorkerCycle, spawnWorker, workerMain, workerEntry } from '@u2ai/shared/worker';
 import { normalizeServerSpec, runServerCycle } from './worker.js';
-import { createSharedBlock, sharedAvailable } from '../shared/house/shared.js';
+import { createSharedBlock, sharedAvailable } from '@u2ai/shared/shared';
 
 /** The entry of the worker of the server. */
 export const SERVER_WORKER_ENTRY = path.resolve(
@@ -159,5 +159,5 @@ export async function createServerWorker({ data = null, port = null } = {}) {
     return await workerMain({ data, port, run: runServerCycle });
 }
 
-export { workerEntry } from '../shared/house/worker.js';
+export { workerEntry } from '@u2ai/shared/worker';
 export { SERVER_WORKER_TOOLS, normalizeServerSpec, runServerCycle } from './worker.js';

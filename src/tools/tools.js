@@ -32,7 +32,8 @@ import {
 } from './filesystem.js';
 import { runCommand, runProgram, scriptLaunch, SHELLS } from './terminal.js';
 import { resolveInside } from '../agent/access.js';
-import { sniffType } from '../shared/data-urls.js';
+import { createAccess } from '../access/index.js';
+import { sniffType } from '@u2ai/shared/data-urls';
 import { readFile } from 'node:fs/promises';
 import { scanWorkspace, formatWorkspace } from './context.js';
 import { collectRoleContext } from '../agent/context.js';
@@ -41,7 +42,7 @@ import { suggest } from './suggest.js';
 import { screenshotPage } from './browser.js';
 import { createCodeModeRunner } from '../agent/code-mode.js';
 import { repairProgram } from '../agent/code-repair.js';
-import { accessFacilities, accessFacilityDescriptions } from '../access/facility.js';
+import { accessFacilities, accessFacilityDescriptions } from '@u2ai/shared/facility';
 
 /** The categories of the tools: they drive the approval. */
 export const TOOL_CATEGORIES = Object.freeze(['read', 'write', 'exec']);
@@ -809,6 +810,11 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 config,
                 env: process.env,
                 timeoutMs: 120_000,
+                // **The access of the run comes from the server.** The shared package
+                // knows the *calls* of the access, and the server knows how the files of
+                // the project are opened — so the access is given here, and the program
+                // writes through the same rules as the tools of the server.
+                access: createAccess({ root, config, env: process.env, timeoutMs: 120_000 }),
                 write: async (rel, content) => {
                     const out = await writeTextFile({
                         root,

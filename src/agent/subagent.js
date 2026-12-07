@@ -37,7 +37,7 @@
 
 import { stat } from 'node:fs/promises';
 import { runSubAgent } from '@u2ai/subagent';
-import { createSharedBlock, sharedAvailable } from '@u2ai/subagent/shared';
+import { createSharedBlock, sharedAvailable } from '@u2ai/shared/shared';
 import { resolveBackends } from '../openai/client.js';
 
 /**

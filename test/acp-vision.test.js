@@ -20,8 +20,8 @@ import os from 'node:os';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 
 import { executeTool, TOOL_SPECS } from '../src/tools/tools.js';
-import { VISION_INSTRUCTIONS } from '../src/shared/vision.js';
-import { scrubDataUrls, assetPart } from '../src/shared/data-urls.js';
+import { VISION_INSTRUCTIONS } from '@u2ai/shared/vision';
+import { scrubDataUrls, assetPart } from '@u2ai/shared/data-urls';
 
 /** The bytes of a picture of one pixel. */
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';

@@ -17,7 +17,7 @@ import {
     scrubDataUrls,
     scrubItems,
     sniffType,
-} from '../src/shared/data-urls.js';
+} from '@u2ai/shared/data-urls';
 import { buildResponsesBody } from '../src/openai/responses.js';
 
 /** A small PNG as a data URL. */

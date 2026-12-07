@@ -39,7 +39,7 @@
 
 import path from 'node:path';
 import { mkdir, appendFile, readFile } from 'node:fs/promises';
-import { runStateDir, writeFileAtomic } from '../shared/house.js';
+import { runStateDir, writeFileAtomic } from '@u2ai/shared/house';
 
 /** The name of the file with the state of a session, в каталоге сессии. */
 export const ACP_SESSION_STATE_FILE = 'session.json';

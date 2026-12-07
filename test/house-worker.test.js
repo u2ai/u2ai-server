@@ -7,9 +7,9 @@ import os from 'node:os';
 
 import { runServerWorker, spawnServerWorker } from '../src/agent/worker-runner.js';
 import { normalizeServerSpec, runServerCycle, SERVER_WORKER_TOOLS } from '../src/agent/worker.js';
-import { createSharedBlock, readSharedBlock } from '../src/shared/house/shared.js';
-import { createRamdisk, createRamdiskFileSystem, createSharedByteCache, allocateMemory } from '../src/access/ramdisk.js';
-import { bytesFrame, base64Frame, bytesOfFrame, bytesOf, base64Bytes, isFrame, createFrame } from '../src/shared/house/protocol.js';
+import { createSharedBlock, readSharedBlock } from '@u2ai/shared/shared';
+import { createRamdisk, createRamdiskFileSystem, createSharedByteCache, allocateMemory } from '@u2ai/shared/ramdisk';
+import { bytesFrame, base64Frame, bytesOfFrame, bytesOf, base64Bytes, isFrame, createFrame } from '@u2ai/shared/protocol';
 
 /**
  * The API of the test: the worker of the server talks to it over the network, exactly as

@@ -40,9 +40,9 @@
  * @changed 2026-12-02 Кеш программ: готовая программа живёт в памяти процесса.
  */
 
-import { CODE_MODE_LIMITS, runCodeModeWorker, createCodeModeSpec } from '../shared/house/code-mode.js';
+import { CODE_MODE_LIMITS, runCodeModeWorker, createCodeModeSpec } from '@u2ai/shared/code-mode';
 import { CODE_REPAIR_ATTEMPTS } from './code-repair.js';
-import { createCodeCache, codeCacheKey, codeCacheStats } from '../shared/house/code-cache.js';
+import { createCodeCache, codeCacheKey, codeCacheStats } from '@u2ai/shared/code-cache';
 
 /** The name of the tool that runs a program of the model. */
 export const CODE_MODE_TOOL = 'code_mode';

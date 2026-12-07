@@ -26,7 +26,7 @@
 
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
-import { HOUSE_SYSTEMS, publish, runStateDir, toProjectPath, writeFileAtomic } from '../shared/house.js';
+import { HOUSE_SYSTEMS, publish, runStateDir, toProjectPath, writeFileAtomic } from '@u2ai/shared/house';
 
 /** The name of the file with the state of a run, inside the directory of the run. */
 export const RUN_STATE_FILE = 'run.json';

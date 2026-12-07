@@ -17,6 +17,6 @@
  * @ai.hint io
  */
 import { parentPort } from 'node:worker_threads';
-import { codeModeMain } from '../src/shared/house/code-mode.js';
+import { codeModeMain } from '@u2ai/shared/code-mode';
 
 await codeModeMain({ port: parentPort });

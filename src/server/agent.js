@@ -35,8 +35,8 @@ import { signRun } from './publish.js';
 import { resolveModelRef } from '../model/refs.js';
 import { buildSkillInstructions, discoverSkills, skillsDirectory } from '../agent/skills.js';
 import { SERVER_SUBAGENT_NAMES, subagentNote, createSubagentSpawner } from '../agent/subagent.js';
-import { VISION_INSTRUCTIONS } from '../shared/vision.js';
-import { sniffType } from '../shared/data-urls.js';
+import { VISION_INSTRUCTIONS } from '@u2ai/shared/vision';
+import { sniffType } from '@u2ai/shared/data-urls';
 
 /** The commands the agent of the bus answers. */
 export const AGENT_COMMANDS = Object.freeze(['ask', 'run', 'chat']);

@@ -13,7 +13,7 @@ import os from 'node:os';
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 
 import { executeTool, TOOL_SPECS, TOOL_NAMES, toolAllowed, toolCategory, toolRisk } from '../src/tools/tools.js';
-import { runCodeModeWorker } from '../src/shared/house/code-mode.js';
+import { runCodeModeWorker } from '@u2ai/shared/code-mode';
 
 test('the tool of Code Mode is in the catalogue of the server', () => {
     assert.ok(TOOL_SPECS.code_mode, 'the tool of Code Mode is in the catalogue');

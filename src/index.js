@@ -174,7 +174,7 @@ export {
     publish,
     findGenerated,
     writeFileAtomic,
-} from './shared/house.js';
+} from '@u2ai/shared/house';
 export {
     MCP_PROTOCOL_VERSION,
     MCP_SUPPORTED_PROTOCOLS,
@@ -259,7 +259,7 @@ export {
     sharedAvailable,
     createSharedBlock,
     readSharedBlock,
-} from './shared/house/shared.js';
+} from '@u2ai/shared/shared';
 export {
     PROTOCOL_VERSION as HOUSE_PROTOCOL_VERSION,
     SPEC_VERSION as HOUSE_SPEC_VERSION,
@@ -272,7 +272,7 @@ export {
     bytesOf,
     base64Bytes,
     base64Of,
-} from './shared/house/protocol.js';
+} from '@u2ai/shared/protocol';
 export {
     channelOf,
     startWorker,
@@ -281,14 +281,14 @@ export {
     spawnWorker,
     runWorkerCycle,
     workerEntry,
-} from './shared/house/worker.js';
+} from '@u2ai/shared/worker';
 export {
     RAMDISK_LIMITS,
     createRamdisk,
     createRamdiskFileSystem,
     createSharedByteCache,
     allocateMemory,
-} from './access/ramdisk.js';
+} from '@u2ai/shared/ramdisk';
 export {
     CODE_MODE_VERSION,
     CODE_MODE_LIMITS,
@@ -300,7 +300,7 @@ export {
     codeModeMain,
     startCodeModeWorker,
     codeModeEntry,
-} from './shared/house/code-mode.js';
+} from '@u2ai/shared/code-mode';
 export {
     CODE_MODE_TOOL,
     codeModeToolSpec,
