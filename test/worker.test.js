@@ -8,25 +8,25 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createFrame, FRAME, isFrame, PROTOCOL_VERSION } from '@u2ai/shared/cli-protocol';
+import { createWorkerFrame, WORKER_FRAME, isWorkerFrame, WORKER_PROTOCOL_VERSION } from '@u2ai/shared/cli-protocol';
 import { createWorkerInput } from '../src/cli/worker.js';
 import { createWorkerClient } from '../src/tui/worker-client.js';
 
 test('a protocol frame carries its version and only a known kind', () => {
-    const frame = createFrame(FRAME.ready, { pid: 42 });
-    assert.equal(frame.v, PROTOCOL_VERSION);
+    const frame = createWorkerFrame(WORKER_FRAME.ready, { pid: 42 });
+    assert.equal(frame.v, WORKER_PROTOCOL_VERSION);
     assert.equal(frame.type, 'ready');
     assert.equal(frame.pid, 42);
-    assert.equal(isFrame(frame), true);
-    assert.equal(isFrame({ v: 99, type: 'ready' }), false);
-    assert.throws(() => createFrame('unknown'), /Unknown protocol frame/);
+    assert.equal(isWorkerFrame(frame), true);
+    assert.equal(isWorkerFrame({ v: 99, type: 'ready' }), false);
+    assert.throws(() => createWorkerFrame('unknown'), /Unknown protocol frame/);
 });
 
 test('the worker operator channel keeps steering, questions and quit apart', async () => {
     const frames = [];
     const input = createWorkerInput({ send: (frame) => frames.push(frame) });
 
-    input.receive(createFrame(FRAME.input, { text: 'fix the tests' }));
+    input.receive(createWorkerFrame(WORKER_FRAME.input, { text: 'fix the tests' }));
     assert.deepEqual(input.takeSteering(), ['fix the tests']);
 
     input.setLocation({ stage: 'agent', role: 'executor', model: 'test/model', effort: 'high' });
@@ -38,10 +38,10 @@ test('the worker operator channel keeps steering, questions and quit apart', asy
     const question = frames.at(-1);
     assert.equal(question.type, 'question');
     assert.equal(question.kind, 'ask_user');
-    assert.equal(input.receive(createFrame(FRAME.answer, { id: question.id, text: 'a.js' })), true);
+    assert.equal(input.receive(createWorkerFrame(WORKER_FRAME.answer, { id: question.id, text: 'a.js' })), true);
     assert.equal(await answer, 'a.js');
 
-    input.receive(createFrame(FRAME.command, { name: 'abort' }));
+    input.receive(createWorkerFrame(WORKER_FRAME.command, { name: 'abort' }));
     assert.equal(input.shouldQuit(), true);
     input.close();
 });
