@@ -43,6 +43,7 @@ import { screenshotPage } from './browser.js';
 import { createCodeModeRunner } from '@u2ai/shared/agent-code-mode';
 import { repairProgram } from '@u2ai/shared/code-repair';
 import { accessFacilities, accessFacilityDescriptions } from '@u2ai/shared/facility';
+import { CLIENT_TOOL_SEPARATOR } from '../shared/protocol.js';
 
 /** The categories of the tools: they drive the approval. */
 export const TOOL_CATEGORIES = Object.freeze(['read', 'write', 'exec']);
@@ -480,6 +481,8 @@ export async function executeToolRequest(name, args = {}, {
     approve = 'ask',
     approveFn = null,
     client = null,
+    clientTools = null,
+    callClient = null,
 } = {}) {
     const tool = resolveToolName(name);
     const fail = (error, approval = null) => ({
@@ -503,7 +506,7 @@ export async function executeToolRequest(name, args = {}, {
     }
 
     try {
-        const out = await executeTool(tool, args, { root, config, signal, client });
+        const out = await executeTool(tool, args, { root, config, signal, client, clientTools, callClient });
         return {
             ok: true,
             output: typeof out?.text === 'string' ? out.text : '',
@@ -684,7 +687,7 @@ async function runScript({ root, path: file, args = [], shell = null, cwd = null
  * @exports
  * @ai.hint io
  */
-export async function executeTool(name, args = {}, { root, config = null, signal, client = null } = {}) {
+export async function executeTool(name, args = {}, { root, config = null, signal, client = null, clientTools = null, callClient = null } = {}) {
     const spec = TOOL_SPECS[name];
     if (!spec) throw new Error(`There is no tool named ${name}.`);
     if (!root) throw new Error('The root of the tools is not set.');
@@ -829,10 +832,36 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             });
             const runner = createCodeModeRunner({
                 execute: async (toolName, toolArgs) => {
+                    // The tools of the clients of the bus: the editor holds them, and
+                    // the server calls them back. The program of the model knows them
+                    // by the names of the catalog of the model — with the prefix of the
+                    // client — so the call must work.
+                    if (typeof callClient === 'function') {
+                        const answer = await callClient(toolName, toolArgs);
+                        if (answer) {
+                            if (answer.ok === false) {
+                                throw new Error(answer.error || 'The tool failed.');
+                            }
+                            return typeof answer.output === 'string'
+                                ? answer.output
+                                : JSON.stringify(answer);
+                        }
+                    }
                     const out = await executeTool(toolName, toolArgs, { root, config, signal });
                     return typeof out?.text === 'string' ? out.text : JSON.stringify(out ?? null);
                 },
-                specs: toolDefinitions(),
+                // The catalogue of the program: the tools of the house and the tools of
+                // the clients, so the program may call them by the names the model knows.
+                specs: [
+                    ...toolDefinitions(),
+                    ...(Array.isArray(clientTools) ? clientTools : []).map((tool) => ({
+                        name: String(tool?.name ?? ''),
+                        description: String(tool?.description ?? ''),
+                        parameters: tool?.parameters && typeof tool.parameters === 'object'
+                            ? tool.parameters
+                            : { type: 'object', properties: {} },
+                    })),
+                ],
                 signal,
                 facilities: access,
                 facilityDescriptions: accessFacilityDescriptions(),

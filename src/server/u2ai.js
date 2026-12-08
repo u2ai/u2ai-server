@@ -868,7 +868,32 @@ export function createHub({
             const decision = await requestApproval(runId, request, signal);
             return decision === 'yes' || decision === 'always';
         };
-        return await executeToolRequest(name, args, { root, config, signal, approve, approveFn, client });
+        // The tools of the clients of the bus: the program of Code Mode may call them,
+        // and it knows them by the names of the catalog of the model — with the prefix of
+        // the client.
+        const clientTools = listClientTools();
+        const callClient = async (toolName, toolArgs) => {
+            const cut = String(toolName ?? '').indexOf(CLIENT_TOOL_SEPARATOR);
+            if (cut < 0) {
+                return null;
+            }
+            const local = String(toolName).slice(cut + CLIENT_TOOL_SEPARATOR.length);
+            const known = clientTools.find((tool) => tool.tool === local || tool.name === toolName);
+            if (!known) {
+                return null;
+            }
+            return await callClientTool(known.name, toolArgs, { timeoutMs });
+        };
+        return await executeToolRequest(name, args, {
+            root,
+            config,
+            signal,
+            approve,
+            approveFn,
+            client,
+            clientTools,
+            callClient,
+        });
     }
 
     /**
