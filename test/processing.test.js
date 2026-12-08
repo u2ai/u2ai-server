@@ -168,6 +168,30 @@ test('a holder that does not answer fails the request in time', async () => {
   await assert.rejects(() => hub.requestTool(runId, 'read_file', { path: 'src/index.js' }), /in time/);
 });
 
+test('a tool of a client is asked of the holder under the name of the editor', async () => {
+    // The model calls the tool of the client with the prefix of the client:
+    // `vscode__read_file`. The holder published the tool under its own name, so the
+    // request must carry the name **without** the prefix — the editor finds its own
+    // implementation by it.
+    const hub = createHub({ token: TOKEN });
+    const { runId } = await owner(hub);
+    const { socket, transport } = await client(hub);
+    await hub.receive(socket, { type: 'processing.claim', runId, tools: ['read_file'] });
+
+    const answer = hub.requestTool(runId, 'vscode__read_file', { path: 'src/index.js' });
+    const request = transport.last('tool.request');
+    assert.equal(request.name, 'read_file');
+    await hub.receive(socket, {
+        type: 'tool.result',
+        requestId: request.requestId,
+        output: 'the content',
+        summary: 'read src/index.js',
+        changes: [],
+    });
+    const result = await answer;
+    assert.equal(result.output, 'the content');
+});
+
 test('a tool that nobody holds is not asked of anyone', async () => {
   const hub = createHub({ token: TOKEN });
   const { runId } = await owner(hub);

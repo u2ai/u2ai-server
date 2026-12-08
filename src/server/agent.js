@@ -37,6 +37,7 @@ import { buildSkillInstructions, discoverSkills, skillsDirectory } from '../agen
 import { SERVER_SUBAGENT_NAMES, subagentNote, createSubagentSpawner } from '../agent/subagent.js';
 import { VISION_INSTRUCTIONS } from '@u2ai/shared/vision';
 import { sniffType } from '@u2ai/shared/data-urls';
+import { CLIENT_TOOL_SEPARATOR } from '../shared/protocol.js';
 
 /** The commands the agent of the bus answers. */
 export const AGENT_COMMANDS = Object.freeze(['ask', 'run', 'chat']);
@@ -153,22 +154,81 @@ function allowedTools(config) {
 }
 
 /**
- * The tools of one run: the catalog, cut by the frame of the client.
+ * The tools of the model of a run: the catalog of the house and the tools of the clients.
  *
- * A client may ask for a narrow list of the tools, or for none of them at all.
+ * The editor holds the tools of the run — the files of the workspace, the search, the
+ * terminal of the editor — and the server calls them back. So the catalog of the model
+ * must hold them too: without them the model calls the tools of the **house**, which
+ * read and write the folder of the server, and not the folder of the user. The model
+ * read the project of the server, found nothing of it, and read again — and again — and
+ * the run went in circles until the budget of the turns was gone.
  *
  * @param {object|null} config
  * @param {object} frame
+ * @param {Array<{ name: string, description?: string, parameters?: object, category?: string }>} [clientTools]
+ *   the tools of the clients of the bus
  * @returns {string[]}
  * @ai.hint pure
  */
-function toolsOfRun(config, frame) {
+function toolsOfRun(config, frame, clientTools = []) {
     if (frame?.noTools === true) return [];
     const list = allowedTools(config);
     const wanted = Array.isArray(frame?.tools) ? frame.tools.map(String) : null;
     if (!wanted || !wanted.length) return list;
     const keep = new Set(wanted);
     return list.filter((name) => keep.has(name));
+}
+
+/**
+ * The catalog of the tools of the model: the own ones and the ones of the clients.
+ *
+ * The tools of the client carry the prefix of the client (`vscode__read_file`), and
+ * they are the tools of the **editor**: the files of the workspace of the user, the
+ * search in it, the terminal of the editor. The own tools of the house read and write
+ * the folder of the server.
+ *
+ * So the tools of the client come **first**, and a tool of the house with the same name
+ * is left out: the model must call the tool of the editor — otherwise it reads and
+ * writes the folder of the server, and not the project of the user.
+ *
+ * @param {string[]} own the names of the tools of the house
+ * @param {Array<{ name: string, description?: string, parameters?: object, category?: string }>} [clientTools]
+ * @returns {Array<{ name: string, description: string, parameters: object, category: string|null }>}
+ * @ai.hint pure
+ */
+function modelToolCatalog(own, clientTools = []) {
+    const external = [];
+    const taken = new Set();
+    for (const tool of clientTools) {
+        const name = String(tool?.name ?? '').trim();
+        if (!name) {
+            continue;
+        }
+        // The tool of the editor under the name of the client: `vscode__read_file`.
+        const cut = name.indexOf(CLIENT_TOOL_SEPARATOR);
+        const bare = cut >= 0 ? name.slice(cut + CLIENT_TOOL_SEPARATOR.length) : name;
+        taken.add(bare);
+        external.push({
+            name,
+            description: tool.description ?? '',
+            parameters: tool.parameters ?? { type: 'object', properties: {} },
+            category: tool.category ?? 'client',
+        });
+    }
+    const catalog = external;
+    for (const name of own) {
+        // The tool of the house is left out when the client has one of the same name.
+        if (taken.has(name)) {
+            continue;
+        }
+        catalog.push({
+            name,
+            description: TOOL_SPECS[name]?.description ?? '',
+            parameters: TOOL_SPECS[name]?.parameters ?? { type: 'object', properties: {} },
+            category: TOOL_SPECS[name]?.category ?? null,
+        });
+    }
+    return catalog;
 }
 
 /**
@@ -414,7 +474,9 @@ export function createServerAgent({
     /**
      * Ask the model once and return the answer.
      * @param {object} run
-     * @param {{ input: object[], tools: string[], system: string, signal: AbortSignal|null }} options
+     * @param {{ input: object[], tools: object[], system: string, signal: AbortSignal|null }} options
+     *   `tools` — the catalog of the tools of the model: the own ones and the ones of the
+     *   clients of the bus.
      * @returns {Promise<object>} the parsed answer of the model
      * @ai.hint io
      */
@@ -428,7 +490,14 @@ export function createServerAgent({
             model: wanted,
             instructions: system,
             input,
-            tools: tools.length ? toolDefinitions(tools) : null,
+            tools: tools.length
+                ? tools.map((tool) => ({
+                    type: 'function',
+                    name: tool.name,
+                    description: tool.description ?? '',
+                    parameters: tool.parameters ?? { type: 'object', properties: {} },
+                }))
+                : null,
             effort: config?.reasoning?.effort ?? null,
             summary: config?.reasoning?.summary ?? null,
             stream: true,
@@ -778,12 +847,21 @@ export function createServerAgent({
     const start = async (run, frame) => {
         const command = String(frame?.command ?? 'ask');
         const signal = run?.controller?.signal ?? null;
-        const tools = command === 'ask' ? [] : toolsOfRun(config, frame);
+        const own = command === 'ask' ? [] : toolsOfRun(config, frame);
+        // The tools of the clients of the bus: the editor holds them, and the server
+        // calls them back. So the model must see them — otherwise it calls the tools of
+        // the **house**, which read and write the folder of the server, and not the
+        // folder of the user.
+        const clientTools = command === 'ask' || typeof hub?.listClientTools !== 'function'
+            ? []
+            : hub.listClientTools();
+        const tools = modelToolCatalog(own, clientTools);
+        const ownNames = own;
         const baseSystem = instructions ?? (
             command === 'run' ? RUN_INSTRUCTIONS : command === 'chat' ? CHAT_INSTRUCTIONS : AGENT_INSTRUCTIONS
         );
         const skillDir = skillsDirectory(config);
-        const availableSkills = tools.includes('read_skill')
+        const availableSkills = ownNames.includes('read_skill')
             ? await discoverSkills(rootOf(run, frame), {
                 extraDirs: skillDir ? [skillDir] : [],
             })
@@ -791,7 +869,7 @@ export function createServerAgent({
         const skillCatalogue = buildSkillInstructions(availableSkills);
         // The rule of the hand-over: when the run may hand work to a sub-agent, the model
         // is told when to do it.
-        const handOver = tools.includes('subagent') ? subagentNote(SERVER_SUBAGENT_NAMES) : '';
+        const handOver = ownNames.includes('subagent') ? subagentNote(SERVER_SUBAGENT_NAMES) : '';
         const system = [baseSystem, skillCatalogue, handOver].filter(Boolean).join('\n\n');
         const maxTurns = Number.isSafeInteger(frame?.maxTurns) && frame.maxTurns > 0
             ? frame.maxTurns

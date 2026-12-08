@@ -666,7 +666,14 @@ export function createHub({
             }
             return Promise.reject(new Error('The run is unknown or already finished.'));
         }
-        const holderId = run.holders.get(name);
+        // The tool of a client carries the prefix of the client: `vscode__read_file`.
+        // The holder of the tool is found by the name **without** the prefix — the
+        // editor published the tool under its own name — and the request carries the
+        // name without it too, so the editor finds its own implementation.
+        const bare = String(name ?? '');
+        const cut = bare.indexOf(CLIENT_TOOL_SEPARATOR);
+        const local = cut >= 0 ? bare.slice(cut + CLIENT_TOOL_SEPARATOR.length) : bare;
+        const holderId = run.holders.get(local) ?? run.holders.get(bare);
         if (!holderId) return Promise.resolve(null);
         const holder = sockets.get(holderId);
         if (!holder) return Promise.reject(new Error('The holder of the tool is gone.'));
@@ -696,7 +703,10 @@ export function createHub({
             timer.unref?.();
             pending.set(requestId, { runId, holderId, kind: 'tool', resolve: done });
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
-            holder.send({ type: 'tool.request', runId, requestId, name, args });
+            // The request carries the name **without** the prefix of the client: the
+            // editor published the tool under its own name, and it finds its own
+            // implementation by it.
+            holder.send({ type: 'tool.request', runId, requestId, name: local, args });
         });
     }
 
