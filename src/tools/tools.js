@@ -158,7 +158,7 @@ export const TOOL_SPECS = Object.freeze({
             path: nullableStr('The directory to search in, relative to the working directory. Null = the whole root.'),
             regex: bool('Read the query as a regular expression.'),
             inContent: bool('Search the text of the files. False = match the paths of the files.'),
-            glob: nullableStr('The names of the files to search in, like `*.scss`. Null = every file.'),
+            glob: nullableStr('The names of the files to search in, like `*.scss` or `**/*.tsx`. Null = every file.'),
         }, ['path', 'regex', 'inContent', 'glob']),
     },
     write_file: {

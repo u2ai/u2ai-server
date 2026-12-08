@@ -155,13 +155,18 @@ export async function readTextFile({ root, file, startLine = null, endLine = nul
 export function globMatcher(pattern) {
     const text = String(pattern ?? '').trim();
     if (!text) return null;
+    // The `**` is a placeholder first: the replacement of it must not be eaten by the
+    // replacement of the single `*`.
     const body = text
         .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-        .replace(/\*\*\//g, '(?:.*/)?')
-        .replace(/\*\*/g, '.*')
+        .replace(/\*\*/g, '\u0000')
         .replace(/\*/g, '[^/]*')
-        .replace(/\?/g, '[^/]');
-    return new RegExp(`^${body}$`, 'i');
+        .replace(/\?/g, '[^/]')
+        .replace(/\u0000/g, '.*');
+    // The pattern is not anchored at the start: the `**` of it may be empty, and the
+    // pattern must find the file by its path — `src/components/menu/menu.tsx`.
+    const head = body.startsWith('.*') ? `^${body}` : `^(?:.*/)?${body}`;
+    return new RegExp(`${head}(?:/.*)?$`, 'i');
 }
 
 /**
