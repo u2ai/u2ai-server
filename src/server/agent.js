@@ -394,6 +394,10 @@ export function createServerAgent({
             summary: answer?.summary || (answer?.ok ? 'done' : 'failed'),
             changes: Array.isArray(answer?.changes) ? answer.changes : [],
             error: answer?.error ?? null,
+            // The выход of инструмента — то, что увидела модель. Без него панель
+            // показывает только «ran the tool», и пользователь не видит, почему
+            // агент спрашивает одно и то же снова.
+            output: typeof answer?.output === 'string' ? answer.output : '',
         };
         publish(run.id, done);
         if (typeof observer === 'function') observer(done);
