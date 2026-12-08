@@ -33,6 +33,7 @@ import {
 import { runCommand, runProgram, scriptLaunch, SHELLS } from './terminal.js';
 import { resolveInside } from '../agent/access.js';
 import { createAccess } from '@u2ai/shared/access';
+import { createFlatFileSystem, FLATFS_LIMITS } from '@u2ai/shared/fs-flatfs';
 import { sniffType } from '@u2ai/shared/data-urls';
 import { readFile } from 'node:fs/promises';
 import { scanWorkspace, formatWorkspace } from './context.js';
@@ -483,6 +484,7 @@ export async function executeToolRequest(name, args = {}, {
     client = null,
     clientTools = null,
     callClient = null,
+    flatBytes = 0,
 } = {}) {
     const tool = resolveToolName(name);
     const fail = (error, approval = null) => ({
@@ -506,7 +508,15 @@ export async function executeToolRequest(name, args = {}, {
     }
 
     try {
-        const out = await executeTool(tool, args, { root, config, signal, client, clientTools, callClient });
+        const out = await executeTool(tool, args, {
+            root,
+            config,
+            signal,
+            client,
+            clientTools,
+            callClient,
+            flatBytes,
+        });
         return {
             ok: true,
             output: typeof out?.text === 'string' ? out.text : '',
@@ -687,7 +697,7 @@ async function runScript({ root, path: file, args = [], shell = null, cwd = null
  * @exports
  * @ai.hint io
  */
-export async function executeTool(name, args = {}, { root, config = null, signal, client = null, clientTools = null, callClient = null } = {}) {
+export async function executeTool(name, args = {}, { root, config = null, signal, client = null, clientTools = null, callClient = null, flatBytes = 0 } = {}) {
     const spec = TOOL_SPECS[name];
     if (!spec) throw new Error(`There is no tool named ${name}.`);
     if (!root) throw new Error('The root of the tools is not set.');
@@ -804,6 +814,18 @@ export async function executeTool(name, args = {}, { root, config = null, signal
         // Code Mode: the program of the model runs in the sandbox, and every tool it
         // calls travels back here: the server runs it with the rules of the server.
         code_mode: async () => {
+            // The file system of the run is **flat**: the memory first, the disk after.
+            // The preload fills the memory with the code of the project before the
+            // program starts, and the note of a path says where the code lives — so the
+            // program sees the code of the memory on the palm of its hand, and the rest
+            // of the project is marked as "still on the disk".
+            const flat = createFlatFileSystem({
+                root,
+                capacityBytes: flatBytes ?? FLATFS_LIMITS.maxPreloadBytes,
+            });
+            if (flatBytes) {
+                await flat.preload(root, { maxBytes: flatBytes });
+            }
             // The program also gets the **access** of the run as a facility: the files and
             // the commands of the project, with the rules of the access. What it writes
             // goes through the same gate as `write_file` — the same backup, the same
@@ -817,7 +839,13 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 // knows the *calls* of the access, and the server knows how the files of
                 // the project are opened — so the access is given here, and the program
                 // writes through the same rules as the tools of the server.
-                access: createAccess({ root, config, env: process.env, timeoutMs: 120_000 }),
+                access: createAccess({
+                    root,
+                    config,
+                    env: process.env,
+                    timeoutMs: 120_000,
+                    fs: flat.backend,
+                }),
                 write: async (rel, content) => {
                     const out = await writeTextFile({
                         root,
@@ -863,6 +891,7 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                     })),
                 ],
                 signal,
+                flat,
                 facilities: access,
                 facilityDescriptions: accessFacilityDescriptions(),
                 // **Закон трёх попыток.** Провал программы чинит модель: дом спрашивает

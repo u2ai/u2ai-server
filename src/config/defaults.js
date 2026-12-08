@@ -116,6 +116,15 @@ export const defaults = {
     maxFrameBytes: 1024 * 1024,
     /** Largest accepted body of an HTTP request. */
     maxBodyBytes: 8 * 1024 * 1024,
+    /**
+     * The budget of the memory of a run, in bytes.
+     *
+     * The file system of the run is flat: the code of the project goes into the memory
+     * before the program starts, and the rest of the project stays on the disk — and the
+     * note of a path says where the code lives. Zero means no preload: the memory holds
+     * only what the program itself writes.
+     */
+    flatBytes: 64 * 1024 * 1024,
   },
 
   // --- tools ----------------------------------------------------------------

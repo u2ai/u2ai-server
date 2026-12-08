@@ -893,6 +893,9 @@ export function createHub({
             client,
             clientTools,
             callClient,
+            // The budget of the memory of the run: the code of the project goes into it
+            // before the program starts.
+            flatBytes: Number(config?.limits?.flatBytes) > 0 ? Number(config.limits.flatBytes) : 0,
         });
     }
 
