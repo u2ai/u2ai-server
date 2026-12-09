@@ -328,6 +328,12 @@ export function createServerAgent({
             publish(run.id, { type: 'reasoning.delta', text: String(event.text ?? '') });
             return;
         }
+        if (type === 'reasoning.done') {
+            // The thinking of the turn is over: the client renders the whole of it as the
+            // markdown of it.
+            publish(run.id, { type: 'reasoning.done', text: String(event.text ?? '') });
+            return;
+        }
         if (type === 'tool.call.start') {
             // The начало вызова объявляет `runTool` — здесь мы его **не** публикуем, иначе
             // редактор увидит один вызов дважды. The аргументы приходят отдельно, через

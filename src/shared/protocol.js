@@ -127,7 +127,7 @@ export const CLIENT_TOOL_SEPARATOR = '__';
  * house reads them.
  */
 export const EVENT_TYPES = Object.freeze([
-    'text.delta', 'text.done', 'reasoning.delta', 'tool.call.start', 'tool.call.done',
+    'text.delta', 'text.done', 'reasoning.delta', 'reasoning.done', 'tool.call.start', 'tool.call.done',
     'tool.exec.start', 'tool.exec.done',
     'warning', 'error', 'image.saved', 'image.progress', 'response.done',
     'approval.pending', 'question.pending', 'processing.held',
