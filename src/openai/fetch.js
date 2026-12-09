@@ -9,9 +9,42 @@
  * @ai.hint io
  */
 
-import { ApiError, isAbortError } from './http.js';
+import { ApiError } from './http.js';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+
+/**
+ * The body of the answer, guarded by the deadline.
+ *
+ * The deadline of a request is the time to the **first** piece of the answer and the
+ * biggest **gap** between two pieces — not the time of the whole answer.
+ *
+ * A reasoning model thinks for minutes and streams for minutes: the answer that is
+ * killed in the middle is worse than the answer that is slow. So the timer moves with
+ * every piece of the stream, and it is cleared when the stream ends.
+ *
+ * @param {AsyncIterable<Uint8Array>|null} body the body of the answer
+ * @param {Function} arm the arm of the deadline
+ * @param {Function} finish the end of the request: the timer and the listener go away
+ * @returns {AsyncIterable<Uint8Array>|null}
+ * @ai.hint io
+ */
+function guardedBody(body, arm, finish) {
+    if (!body) {
+        return body;
+    }
+    return (async function* guarded() {
+        try {
+            for await (const chunk of body) {
+                // The stream lives: the deadline moves to the next piece.
+                arm();
+                yield chunk;
+            }
+        } finally {
+            finish();
+        }
+    })();
+}
 
 /**
  * The transport of the package: a thin layer over the global `fetch`.
@@ -31,23 +64,51 @@ export function createTransport({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
          * @ai.hint io
          */
         async request({ url, method = 'POST', headers = {}, body = null, signal = null }) {
-            const timeout = AbortSignal.timeout(timeoutMs);
-            const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+            if (signal?.aborted) {
+                throw new ApiError('The request was cancelled.', { code: 'ABORTED' });
+            }
+            // The deadline is ours: the signal of the caller and the timer of the gap
+            // both stop the request, and the signal of the caller is never touched.
+            const controller = new AbortController();
+            const onAbort = () => controller.abort(signal?.reason);
+            signal?.addEventListener('abort', onAbort, { once: true });
+            let timedOut = false;
+            let timer = null;
+            const arm = () => {
+                if (timer) {
+                    clearTimeout(timer);
+                }
+                timer = setTimeout(() => {
+                    timedOut = true;
+                    controller.abort();
+                }, timeoutMs);
+                // The timer of the request must not keep the process alive.
+                timer.unref?.();
+            };
+            const finish = () => {
+                if (timer) {
+                    clearTimeout(timer);
+                    timer = null;
+                }
+                signal?.removeEventListener('abort', onAbort);
+            };
+            arm();
             let response;
             try {
                 response = await fetch(url, {
                     method,
                     headers,
                     body: body ?? undefined,
-                    signal: combined,
+                    signal: controller.signal,
                     redirect: 'follow',
                 });
             } catch (error) {
-                if (isAbortError(error) && signal?.aborted) {
+                finish();
+                if (signal?.aborted) {
                     throw new ApiError('The request was cancelled.', { code: 'ABORTED', cause: error });
                 }
-                if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-                    throw new ApiError(`The request timed out after ${timeoutMs} ms.`, {
+                if (timedOut || error?.name === 'TimeoutError') {
+                    throw new ApiError(`The request was silent for more than ${timeoutMs} ms.`, {
                         code: 'TIMEOUT', retryable: true, cause: error,
                     });
                 }
@@ -57,7 +118,9 @@ export function createTransport({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
             }
             const plain = {};
             for (const [name, value] of response.headers) plain[name] = value;
-            return { status: response.status, headers: plain, body: response.body };
+            // The headers came: the deadline now guards the **gaps** of the stream, and
+            // the answer of the model may be as long as it wants.
+            return { status: response.status, headers: plain, body: guardedBody(response.body, arm, finish) };
         },
     };
 }
