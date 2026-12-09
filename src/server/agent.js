@@ -43,6 +43,27 @@ import { CLIENT_TOOL_SEPARATOR } from '../shared/protocol.js';
 export const AGENT_COMMANDS = Object.freeze(['ask', 'run', 'chat']);
 
 /**
+ * What the model sees as the answer of a tool.
+ *
+ * A tool that worked says its output. A tool that **failed** says why — и вместе с
+ * тем, что оно всё-таки узнало: провалившаяся запись знает, что в файле, и это
+ * знание избавляет модель от лишнего чтения.
+ *
+ * @param {{ ok?: boolean, output?: string, error?: string|null }} result the answer of the tool
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function toolOutputOf(result = {}) {
+    const output = typeof result?.output === 'string' ? result.output : '';
+    if (result?.ok) {
+        return output;
+    }
+    const reason = String(result?.error ?? 'unknown error');
+    return output ? `The tool failed: ${reason}\n\n${output}` : `The tool failed: ${reason}`;
+}
+
+/**
  * The largest attachment of a run, in bytes.
  *
  * The house has the same cap for every asset (`MAX_ASSET_BYTES` of the shared data
@@ -719,7 +740,10 @@ export function createServerAgent({
                 input.push({
                     type: 'function_call_output',
                     call_id: id,
-                    output: result.ok ? result.output : `The tool failed: ${result.error ?? 'unknown error'}`,
+                    // **Провал — с его выводом.** Модель должна знать, что видел
+                    // инструмент: провалившаяся запись знает, что в файле, и это
+                    // избавляет модель от лишнего чтения.
+                    output: toolOutputOf(result),
                 });
             }
         }
@@ -791,7 +815,10 @@ export function createServerAgent({
                 input.push({
                     type: 'function_call_output',
                     call_id: id,
-                    output: result.ok ? result.output : `The tool failed: ${result.error ?? 'unknown error'}`,
+                    // **Провал — с его выводом.** Модель должна знать, что видел
+                    // инструмент: провалившаяся запись знает, что в файле, и это
+                    // избавляет модель от лишнего чтения.
+                    output: toolOutputOf(result),
                 });
             }
             // The conversation grows with every turn — and it is kept, so the run that

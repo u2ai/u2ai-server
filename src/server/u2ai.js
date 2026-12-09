@@ -943,13 +943,24 @@ export function createHub({
             return;
         }
         if (typeof frame.error === 'string' && frame.error.trim()) {
-            item.resolve(new Error(frame.error));
+            // **Провал инструмента — с его выводом.** Инструмент, который не смог
+            // записать файл, знает, что в файле: его вывод несёт это знание модели, и
+            // она правит дальше без чтения. Дом не выбрасывает вывод.
+            item.resolve(null, {
+                ok: false,
+                output: typeof frame.output === 'string' ? frame.output : '',
+                summary: typeof frame.summary === 'string' ? frame.summary : '',
+                changes: Array.isArray(frame.changes) ? frame.changes : [],
+                error: frame.error,
+            });
             return;
         }
         item.resolve(null, {
+            ok: true,
             output: typeof frame.output === 'string' ? frame.output : '',
             summary: typeof frame.summary === 'string' ? frame.summary : '',
             changes: Array.isArray(frame.changes) ? frame.changes : [],
+            error: null,
         });
     }
 
@@ -977,7 +988,17 @@ export function createHub({
         client = null,
     } = {}) {
         const answer = await requestTool(runId, name, args, { signal, timeoutMs });
-        if (answer) return { ok: true, error: null, ...answer };
+        if (answer) {
+            // **Провал — с выводом.** Дом отдаёт и то, что инструмент успел узнать:
+            // провалившаяся запись знает, что в файле, и это знание идёт модели.
+            return {
+                ok: answer.ok !== false,
+                error: typeof answer.error === 'string' && answer.error.trim() ? answer.error : null,
+                output: typeof answer.output === 'string' ? answer.output : '',
+                summary: typeof answer.summary === 'string' ? answer.summary : '',
+                changes: Array.isArray(answer.changes) ? answer.changes : [],
+            };
+        }
         const approveFn = async (request) => {
             const decision = await requestApproval(runId, request, signal);
             return decision === 'yes' || decision === 'always';

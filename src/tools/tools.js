@@ -34,6 +34,7 @@ import { runCommand, runProgram, scriptLaunch, SHELLS } from './terminal.js';
 import { resolveInside } from '../agent/access.js';
 import { createAccess } from '@u2ai/shared/access';
 import { createFlatFileSystem, FLATFS_LIMITS } from '@u2ai/shared/fs-flatfs';
+import { fragmentOf, stateBlock } from '@u2ai/shared/fs-file-state';
 import { sniffType } from '@u2ai/shared/data-urls';
 import { readFile } from 'node:fs/promises';
 import { scanWorkspace, formatWorkspace } from './context.js';
@@ -375,6 +376,13 @@ export const TOOL_NAMES = Object.freeze(Object.keys(TOOL_SPECS));
 export const TOOL_ALIASES = Object.freeze({ replace_text: 'replace_in_file' });
 
 /**
+ * The tools that change a file — и потому знают, что в файле.
+ *
+ * Их провал — это знание: дом читает файл и говорит модели, что в нём.
+ */
+const WRITE_TOOLS = new Set(['write_file', 'replace_in_file']);
+
+/**
  * The name of a tool of the catalog: the old name goes to the new one.
  * @param {string} name
  * @returns {string}
@@ -408,14 +416,61 @@ export function needsApproval(name, mode = 'ask') {
 }
 
 /**
+ * The raw text of a file, if it is there and it is text.
+ *
+ * @param {string} root the root of the run
+ * @param {string} file the path of the file
+ * @returns {Promise<string>} the text of the file, or an empty string
+ * @ai.hint io
+ */
+async function rawText(root, file) {
+    try {
+        const inside = await resolveInside(root, file, { allowRoot: false });
+        const buffer = await readFile(inside.abs);
+        if (!buffer || buffer.subarray(0, 8192).includes(0)) {
+            return '';
+        }
+        return buffer.toString('utf8');
+    } catch {
+        // The file is not there, or it is not a text: an empty answer, not a failure.
+        return '';
+    }
+}
+
+/**
+ * The state of a file for the context of the model.
+ *
+ * The state is the **place** файла: after a patch — the changed place, after a rewrite —
+ * the head of the file. The model sees what became, and it does not read the file again.
+ *
+ * @param {string} root the root of the run
+ * @param {string} file the path of the file
+ * @param {string} title the wording of the header
+ * @param {{ anchor?: string }} [options] where the piece is cut
+ * @returns {Promise<string>}
+ * @ai.hint io
+ */
+async function stateOf(root, file, title, options = {}) {
+    const text = await rawText(root, file);
+    if (!text) {
+        return '';
+    }
+    return stateBlock({
+        path: file,
+        text,
+        fragment: fragmentOf(text, options),
+        title,
+    });
+}
+
+/**
  * One line about what the tool did.
  * @param {string} name
  * @param {object|null} data the answer of the tool
  * @param {object} [args] the arguments of the tool
  * @returns {string}
  * @ai.hint pure
- */
-function toolSummary(name, data, args = {}) {
+ */function toolSummary(name, data, args = {}) {
     const rel = typeof data?.rel === 'string' ? data.rel : (typeof args.path === 'string' ? args.path : null);
     switch (name) {
         case 'read_file': return rel ? `read ${rel}` : 'read the file';
@@ -487,9 +542,9 @@ export async function executeToolRequest(name, args = {}, {
     flatBytes = 0,
 } = {}) {
     const tool = resolveToolName(name);
-    const fail = (error, approval = null) => ({
+    const fail = (error, approval = null, output = '') => ({
         ok: false,
-        output: '',
+        output,
         summary: '',
         changes: [],
         error,
@@ -525,7 +580,13 @@ export async function executeToolRequest(name, args = {}, {
             error: null,
         };
     } catch (error) {
-        return fail(error?.message ?? String(error));
+        // **Провал — с тем, что там.** Провалившаяся запись знает, что в файле: дом
+        // читает файл и говорит модели, что в нём. Модель повторяет правку с точным
+        // текстом — и не читает файл снова.
+        const state = WRITE_TOOLS.has(tool) && typeof args?.path === 'string' && args.path.trim()
+            ? await stateOf(root, args.path, 'The file as it is')
+            : '';
+        return fail(error?.message ?? String(error), null, state);
     }
 }
 
@@ -743,23 +804,53 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             inContent: params.inContent !== false,
             glob: params.glob ?? '',
         }),
-        write_file: () => writeTextFile({
-            root,
-            file: params.path,
-            content: params.content,
-            overwrite: params.overwrite ?? true,
-            maxBytes: limits.maxWriteBytes ?? 4 * 1024 * 1024,
-            backupDir,
-        }),
-        replace_in_file: () => replaceInFile({
-            root,
-            file: params.path,
-            search: params.search,
-            replacement: params.replacement,
-            all: params.all ?? false,
-            maxBytes: limits.maxWriteBytes ?? 4 * 1024 * 1024,
-            backupDir,
-        }),
+        write_file: async () => {
+            const out = await writeTextFile({
+                root,
+                file: params.path,
+                content: params.content,
+                overwrite: params.overwrite ?? true,
+                maxBytes: limits.maxWriteBytes ?? 4 * 1024 * 1024,
+                backupDir,
+            });
+            // **Что стало.** Модель знает теперь, что в файле, — и правит дальше без
+            // чтения: кусок файла идёт в ответ инструмента.
+            const state = stateBlock({
+                path: out.rel,
+                text: params.content,
+                title: 'The file as it is now',
+            });
+            return {
+                text: `${out.created ? 'created' : 'wrote'} ${out.rel} (${out.bytes} bytes)\n\n${state}`,
+                data: { rel: out.rel, bytes: out.bytes, created: out.created },
+            };
+        },
+        replace_in_file: async () => {
+            const out = await replaceInFile({
+                root,
+                file: params.path,
+                search: params.search,
+                replacement: params.replacement,
+                all: params.all ?? false,
+                maxBytes: limits.maxWriteBytes ?? 4 * 1024 * 1024,
+                backupDir,
+            });
+            // **Что стало.** Кусок — вокруг изменённого места: модель видит правку и её
+            // окружение, и правит дальше без чтения.
+            const text = await rawText(root, out.rel);
+            const state = text
+                ? stateBlock({
+                    path: out.rel,
+                    text,
+                    fragment: fragmentOf(text, { anchor: params.replacement }),
+                    title: 'The file as it is now',
+                })
+                : '';
+            return {
+                text: `edited ${out.rel} (${out.replacements} replacement(s))\n\n${state}`,
+                data: { rel: out.rel, bytes: out.bytes, replacements: out.replacements },
+            };
+        },
         delete_file: () => deleteFile({ root, file: params.path, backupDir }),
         make_directory: () => makeDirectory({ root, dir: params.path }),
         copy_path: () => copyPath({ root, source: params.source, destination: params.destination }),
@@ -868,7 +959,11 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                         const answer = await callClient(toolName, toolArgs);
                         if (answer) {
                             if (answer.ok === false) {
-                                throw new Error(answer.error || 'The tool failed.');
+                                // **Провал — с его выводом.** Программа знает, что видел
+                                // инструмент: провалившаяся запись знает, что в файле.
+                                const reason = answer.error || 'The tool failed.';
+                                const output = typeof answer.output === 'string' ? answer.output : '';
+                                throw new Error(output ? `${reason}\n\n${output}` : reason);
                             }
                             return typeof answer.output === 'string'
                                 ? answer.output
@@ -967,6 +1062,13 @@ export async function executeTool(name, args = {}, { root, config = null, signal
         },
     }[name]();
 
-    if (result && typeof result.text === 'string') return { text: result.text, data: result };
+    // **Данные — это данные.** Инструмент, который отдаёт и текст, и данные, отдаёт
+    // их по отдельности: `data` — это то, что дом знает о tool, а не обёртка с текстом.
+    if (result && typeof result.text === 'string') {
+        const inner = result.data && typeof result.data === 'object' && !Array.isArray(result.data)
+            ? result.data
+            : result;
+        return { text: result.text, data: inner };
+    }
     return { text: JSON.stringify(result ?? null), data: result };
 }

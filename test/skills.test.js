@@ -82,5 +82,6 @@ test('the read_skill tool opens an installed skill', async () => {
 
     const out = await executeTool('read_skill', { name: 'unslop' }, { root, config: {} });
     assert.match(out.text, /Audit the screen/);
-    assert.equal(out.data.data.name, 'unslop');
+    // **Данные — это данные.** `data` — то, что дом знает о инструменте, а не обёртка.
+    assert.equal(out.data.name, 'unslop');
 });

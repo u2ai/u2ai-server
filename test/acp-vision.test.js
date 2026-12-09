@@ -58,8 +58,9 @@ test('the tool that looks at a picture gives the bytes as a data URL', async () 
         assert.match(answer.text, /data:image\/png;base64,/);
         assert.match(answer.text, /logo\.png/);
         // The тип — по байтам.
-        assert.equal(answer.data.data.mime, 'image/png');
-        assert.ok(answer.data.data.bytes > 0);
+        // **Данные — это данные.** `data` — то, что дом знает о инструменте, а не обёртка.
+        assert.equal(answer.data.mime, 'image/png');
+        assert.ok(answer.data.bytes > 0);
     } finally {
         await cleanup();
     }

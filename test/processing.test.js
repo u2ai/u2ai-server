@@ -157,7 +157,32 @@ test('the error of the holder fails the request', async () => {
   const answer = hub.requestTool(runId, 'read_file', { path: 'src/index.js' });
   const request = transport.last('tool.request');
   await hub.receive(socket, { type: 'tool.result', requestId: request.requestId, error: 'the file is gone' });
-  await assert.rejects(() => answer, /the file is gone/);
+  const result = await answer;
+  // **Провал — это ответ.** Дом не бросает исключение: ответ несёт и причину, и
+  // то, что инструмент успел узнать.
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'the file is gone');
+});
+
+test('the output of a failed tool rides with its error', async () => {
+  const hub = createHub({ token: TOKEN });
+  const { runId } = await owner(hub);
+  const { socket, transport } = await client(hub);
+  await hub.receive(socket, { type: 'processing.claim', runId, tools: ['write_file'] });
+
+  const answer = hub.requestTool(runId, 'write_file', { path: 'src/index.js' });
+  const request = transport.last('tool.request');
+  // Провалившаяся запись знает, что в файле, — и говорит это дому.
+  await hub.receive(socket, {
+    type: 'tool.result',
+    requestId: request.requestId,
+    error: 'the file is locked',
+    output: '## The file as it is — src/index.js\n  1| const a = 1;',
+  });
+  const result = await answer;
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'the file is locked');
+  assert.match(result.output, /The file as it is/);
 });
 
 test('a holder that does not answer fails the request in time', async () => {
@@ -314,8 +339,34 @@ test('the request of a tool that the configuration forbids is refused', async ()
   assert.equal(toolAllowed('write_file', { tools: { allowWrite: false } }), false);
 });
 
-test('the claim frame is checked', () => {
-  assert.equal(validateClaim({ type: 'processing.claim', runId: 'r', tools: ['read_file'] }).ok, true);
+test('the write of a tool carries what became', async () => {
+  const root = await tempProject();
+  const result = await executeToolRequest('write_file', { path: 'src/new.js', content: 'const a = 1;\nconst b = 2;\n' }, { root, approve: 'all' });
+  assert.equal(result.ok, true);
+  // The model sees the file: the head of it, with the numbers of the lines.
+  assert.match(result.output, /The file as it is now — src\/new\.js/);
+  assert.match(result.output, /1\| const a = 1;/);
+});
+
+test('the patch of a tool carries the changed place', async () => {
+  const root = await tempProject();
+  const result = await executeToolRequest('replace_in_file', { path: 'src/index.js', search: 'answer = 42', replacement: 'answer = 43' }, { root, approve: 'all' });
+  assert.equal(result.ok, true);
+  assert.match(result.output, /The file as it is now — src\/index\.js/);
+  assert.match(result.output, /answer = 43/);
+});
+
+test('the failure of a write carries what is there', async () => {
+  const root = await tempProject();
+  const result = await executeToolRequest('write_file', { path: 'src/index.js', content: 'x', overwrite: false }, { root, approve: 'all' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /already exists/);
+  // **Провал — с тем, что там.** Модель знает содержимое файла и повторяет правку без
+  // чтения.
+  assert.match(result.output, /The file as it is — src\/index\.js/);
+});
+
+test('the claim frame is checked', () => {  assert.equal(validateClaim({ type: 'processing.claim', runId: 'r', tools: ['read_file'] }).ok, true);
   assert.equal(validateClaim({ type: 'processing.claim', tools: [] }).ok, false);
   assert.equal(validateClaim({ type: 'processing.claim', runId: 'r', tools: ['nope'] }).code, 'bad_request');
   assert.equal(validateClaim({ type: 'processing.claim', runId: 'r', tools: ['read_file', 'read_file'] }).code, 'bad_request');
