@@ -645,6 +645,11 @@ export function createServerAgent({
             if (!calls.length) {
                 seen?.({ type: 'text.done', text });
                 seen?.({ type: 'response.done', usage: answerOfModel.usage ?? null, model: answerOfModel.model ?? null });
+                // The conversation of the run is kept: the work may be continued from the
+                // point where it stopped, and the model must see what it has done.
+                if (run && Array.isArray(run.history)) {
+                    run.history = input;
+                }
                 return { text, stopReason: 'end_turn' };
             }
             for (const call of calls) {
@@ -731,6 +736,13 @@ export function createServerAgent({
         // The model of the run: the frame of the client names it, and the house keeps
         // its own when the frame says nothing.
         const wanted = typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
+        // The conversation of the run is kept as it goes: the work may be continued from
+        // the point where it stopped, and the model must see what it has already done.
+        const keep = (conversation) => {
+            if (run && Array.isArray(run.history)) {
+                run.history = conversation;
+            }
+        };
         for (let turn = 1; turn <= maxTurns; turn += 1) {
             const answer = await ask(run, { input, tools, system, signal, model: wanted });
             if (answer.text) text = answer.text;
@@ -742,6 +754,7 @@ export function createServerAgent({
                     usage: answer.usage ?? null,
                     model: answer.model ?? null,
                 });
+                keep(input);
                 return { text, turns: turn, limitReached: false };
             }
             for (const call of calls) {
@@ -775,6 +788,9 @@ export function createServerAgent({
                     output: result.ok ? result.output : `The tool failed: ${result.error ?? 'unknown error'}`,
                 });
             }
+            // The conversation grows with every turn — and it is kept, so the run that
+            // stops at the limit may be continued.
+            keep(input);
         }
         publish(run.id, { type: 'text.done', text });
         publish(run.id, { type: 'warning', message: `The limit of the turns is reached: ${maxTurns}.` });
@@ -899,7 +915,17 @@ export function createServerAgent({
                 // decided by the **bytes**, not by the name of the file: a picture that
                 // came as `application/octet-stream` is still a picture.
                 const content = [textPart(prompt), ...attachmentParts(frame)];
-                const input = [{ role: 'user', content }];
+                // **The continuation.** The run that stopped at the limit of the turns
+                // keeps its conversation — so the work continues from the point where it
+                // stopped, and the model sees what it has already done. Without it the
+                // agent begins from nothing and reads the whole project again.
+                const continues = typeof frame?.continue === 'string' ? frame.continue.trim() : '';
+                const carried = continues && typeof hub?.historyOf === 'function'
+                    ? hub.historyOf(continues)
+                    : null;
+                const input = Array.isArray(carried) && carried.length
+                    ? [...carried, { role: 'user', content }]
+                    : [{ role: 'user', content }];
                 await complete(run, frame, { input, tools, system, signal, maxTurns, changes });
             }
             status = 'completed';

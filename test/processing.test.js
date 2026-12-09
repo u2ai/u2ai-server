@@ -168,6 +168,24 @@ test('a holder that does not answer fails the request in time', async () => {
   await assert.rejects(() => hub.requestTool(runId, 'read_file', { path: 'src/index.js' }), /in time/);
 });
 
+test('the conversation of a stopped run is kept, so the work may be continued', async () => {
+  // The run that stopped at the limit of the turns is **not** forgotten: the client may
+  // continue the work from the point where it stopped, and the model must see what it
+  // has already done. Without it the agent begins from nothing and reads the whole
+  // project again.
+  const hub = createHub({ token: TOKEN });
+  const { socket, transport, runId } = await owner(hub);
+  // The conversation of the run is put into it by the agent — and the run of the
+  // continuation takes it.
+  hub.keepHistory(runId, [{ role: 'user', content: 'the words of the user' }]);
+  hub.finish(runId, 'completed', 0);
+  const history = hub.historyOf(runId);
+  assert.ok(Array.isArray(history), 'the conversation of the run must be kept');
+  assert.strictEqual(history.length, 1, 'the conversation must hold the words of the user');
+  // A run that was never there has no conversation.
+  assert.strictEqual(hub.historyOf('nope'), null);
+});
+
 test('a tool of a client is asked of the holder under the name of the editor', async () => {
     // The model calls the tool of the client with the prefix of the client:
     // `vscode__read_file`. The holder published the tool under its own name, so the

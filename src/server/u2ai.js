@@ -210,6 +210,20 @@ export function createHub({
             title: '',
             cwd: '',
             prompt: '',
+            /**
+             * The conversation of the run: the words of the user, the answers of the
+             * model and the calls of the tools.
+             *
+             * The run that stopped at the limit of the turns **keeps** it — so the
+             * client may continue the work from the point where it stopped, and the
+             * model does not begin from nothing.
+             */
+            history: [],
+            /**
+             * The run that this one continues: the id of it, and the words that
+             * continue it.
+             */
+            continues: null,
             ...fields,
         };
         runs.set(run.id, run);
@@ -222,6 +236,22 @@ export function createHub({
      * @ai.hint pure
      */
     const runningRuns = () => [...runs.values()].filter((run) => run.status === 'running').map(publicRun);
+
+    /**
+     * The runs that stopped, and the conversation of them.
+     *
+     * A run that stopped at the limit of the turns is **not** forgotten: the client
+     * may continue the work from the point where it stopped, and the model must see
+     * what it has already done. So the conversation of the run is kept here, and the
+     * run of the continuation takes it.
+     *
+     * @type {Map<string, { ownerId: string, command: string, cwd: string, prompt: string,
+     *   history: object[], title: string, finishedAt: string }>}
+     */
+    const stopped = new Map();
+
+    /** How many stopped runs the hub keeps. */
+    const STOPPED_LIMIT = 32;
 
     /**
      * End a run and release everything that waits for it.
@@ -246,7 +276,55 @@ export function createHub({
             else if (item.kind === 'tool') item.resolve(new Error('The run is over.'));
             pending.delete(requestId);
         }
+        // The conversation of the run is kept: the work may be continued from the point
+        // where it stopped, and the model must see what it has already done.
+        if (Array.isArray(run.history) && run.history.length && run.ownerId) {
+            stopped.set(runId, {
+                ownerId: run.ownerId,
+                command: run.command,
+                cwd: run.cwd,
+                prompt: run.prompt,
+                history: run.history,
+                title: run.title,
+                finishedAt: now(),
+            });
+            while (stopped.size > STOPPED_LIMIT) {
+                const oldest = stopped.keys().next().value;
+                stopped.delete(oldest);
+            }
+        }
         runs.delete(runId);
+    }
+
+    /**
+     * The conversation of a stopped run: the words of the user, the answers of the
+     * model and the calls of the tools.
+     *
+     * @param {string} runId
+     * @returns {object[]|null}
+     */
+    function historyOf(runId) {
+        const entry = stopped.get(String(runId ?? ''));
+        return entry ? entry.history : null;
+    }
+
+    /**
+     * Put the conversation of a run into it.
+     *
+     * The agent fills the conversation as it goes — and the run that stops keeps it, so
+     * the work may be continued from the point where it stopped.
+     *
+     * @param {string} runId
+     * @param {object[]} conversation
+     * @returns {void}
+     * @ai.hint pure
+     */
+    function keepHistory(runId, conversation) {
+        const run = runs.get(String(runId ?? ''));
+        if (!run || !Array.isArray(conversation) || !conversation.length) {
+            return;
+        }
+        run.history = conversation;
     }
 
     /**
@@ -938,6 +1016,8 @@ export function createHub({
         runTool,
         listClientTools,
         callClientTool,
+        historyOf,
+        keepHistory,
         waitInput,
         finish,
         /**
