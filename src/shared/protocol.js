@@ -97,7 +97,7 @@ export const REJECTED_START_FIELDS = Object.freeze(['background', 'detach', 'job
 /** The frames a client may send. */
 export const FRAME_TYPES = Object.freeze([
     'hello', 'start', 'input', 'approve', 'answer', 'complete', 'cancel', 'subscribe', 'unsubscribe', 'ping',
-    'processing.claim', 'tool.result', 'tools.register',
+    'processing.claim', 'tool.result', 'tools.register', 'resume',
 ]);
 
 /**

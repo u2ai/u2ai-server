@@ -862,7 +862,10 @@ export function createServerAgent({
      */
     const start = async (run, frame) => {
         const command = String(frame?.command ?? 'ask');
-        const signal = run?.controller?.signal ?? null;
+        // The signal of the run: it is read **inside** the work, so a run that is
+        // resumed — with a new controller — works with the new signal.
+        const signalOf = () => run?.controller?.signal ?? null;
+        const signal = signalOf();
         const own = command === 'ask' ? [] : toolsOfRun(config, frame);
         // The tools of the clients of the bus: the editor holds them, and the server
         // calls them back. So the model must see them — otherwise it calls the tools of
@@ -926,7 +929,34 @@ export function createServerAgent({
                 const input = Array.isArray(carried) && carried.length
                     ? [...carried, { role: 'user', content }]
                     : [{ role: 'user', content }];
-                await complete(run, frame, { input, tools, system, signal, maxTurns, changes });
+                // The run may be **resumed**: the connection of the editor dropped
+                // while the work was going on, and the run waited for it. The loop
+                // continues from the point where it stopped — with the conversation
+                // that is already there.
+                const work = async () => {
+                    await complete(run, frame, {
+                        input,
+                        tools,
+                        system,
+                        signal: signalOf(),
+                        maxTurns,
+                        changes,
+                    });
+                };
+                run.resume = async () => {
+                    try {
+                        await work();
+                        status = 'completed';
+                        hub.finish(run.id, 'completed', 0);
+                    } catch (error) {
+                        if (run.controller?.signal?.aborted) {
+                            return;
+                        }
+                        publish(run.id, { type: 'error', message: error?.message ?? String(error) });
+                        hub.finish(run.id, 'failed', 1);
+                    }
+                };
+                await work();
             }
             status = 'completed';
             hub.finish(run.id, 'completed', 0);

@@ -126,7 +126,8 @@ export function validateFrame(frame) {
             return { ok: true, frame };
         }
         case 'subscribe':
-        case 'unsubscribe': {
+        case 'unsubscribe':
+        case 'resume': {
             if (!textOf(frame.runId).trim()) return fail('bad_request', 'The frame needs a runId.');
             return { ok: true, frame };
         }

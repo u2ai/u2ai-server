@@ -235,7 +235,12 @@ export function createHub({
      * @returns {object[]}
      * @ai.hint pure
      */
-    const runningRuns = () => [...runs.values()].filter((run) => run.status === 'running').map(publicRun);
+    // The runs the client may take back: the ones that go on and the ones that **wait**
+    // for their client. A run that waits is not listed as running — the client would
+    // not know that its work is still there.
+    const runningRuns = () => [...runs.values()]
+        .filter((run) => run.status === 'running' || run.status === 'waiting')
+        .map(publicRun);
 
     /**
      * The runs that stopped, and the conversation of them.
@@ -462,7 +467,14 @@ export function createHub({
     }
 
     /**
-     * A client is gone: the runs it owned end, the runs it watched go on.
+     * A client is gone: the runs it owned **wait** for it, the runs it watched go on.
+     *
+     * The connection of the editor drops — a sleep of the machine, a network that
+     * blinked — and the work of the agent is many minutes long. So the run is **not**
+     * killed: it waits for the client to come back, and the conversation of it is
+     * kept. The client that comes back takes the run of its own again, and the work
+     * continues from the point where it stopped.
+     *
      * @param {object} socket
      * @returns {void}
      * @ai.hint pure
@@ -479,8 +491,13 @@ export function createHub({
         for (const run of [...runs.values()]) {
             if (run.status !== 'running') continue;
             if (run.ownerId !== socket.id) continue;
+            // The run waits for its owner: the work of the agent is long, and a network
+            // that blinked must not throw the work away. The owner that comes back
+            // takes it again — and the run is ended only when the client gives it up.
+            run.status = 'waiting';
+            run.ownerId = null;
             run.controller?.abort();
-            finish(run.id, 'cancelled', 130);
+            run.waitingSince = now();
         }
     }
 
@@ -600,6 +617,25 @@ export function createHub({
                 return subscribe(socket, frame.runId, true);
             case 'unsubscribe':
                 return subscribe(socket, frame.runId, false);
+            case 'resume': {
+                // The client comes back and takes the run of its own again: the run
+                // waited for it while the connection was down.
+                const run = runs.get(String(frame.runId ?? ''));
+                if (!run || run.status !== 'waiting') {
+                    send(socket, errorFrame('bad_request', 'There is no run that waits for this client.'));
+                    return;
+                }
+                run.ownerId = socket.id;
+                run.status = 'running';
+                // The run is alive again — and the model continues the work.
+                run.controller = new AbortController();
+                if (typeof run.resume === 'function') {
+                    void run.resume();
+                }
+                send(socket, runStartedFrame(publicRun(run)));
+                publish(run.id, { type: 'text.delta', text: '' });
+                return;
+            }
             case 'cancel': {
                 const run = owned(socket, frame.runId);
                 if (!run) return;

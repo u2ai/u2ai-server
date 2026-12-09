@@ -235,13 +235,32 @@ test('the owner of the run alone may cancel it', async () => {
     assert.equal(hub.runs.has(runId), true);
 });
 
-test('the socket of the owner that dies ends the run', async () => {
+test('the run of an owner that dies waits for it', async () => {
+    // The connection of the editor drops — a sleep of the machine, a network that
+    // blinked — and the work of the agent is many minutes long. So the run is **not**
+    // killed: it waits for the client to come back, and the client takes it again.
     const hub = createHub({ token: TOKEN, onStart: async () => {} });
     const owner = await client(hub);
     await hub.receive(owner.socket, { type: 'start', command: 'run', prompt: 'x' });
     const runId = hub.runs.keys().next().value;
     hub.disconnect(owner.socket);
-    assert.equal(hub.runs.has(runId), false);
+    assert.equal(hub.runs.has(runId), true, 'the run must wait for its owner');
+    assert.equal(hub.runs.get(runId).status, 'waiting');
+    // The client that comes back takes the run again.
+    const back = await client(hub);
+    await hub.receive(back.socket, { type: 'resume', runId });
+    assert.equal(hub.runs.get(runId).status, 'running');
+    assert.equal(hub.runs.get(runId).ownerId, back.socket.id);
+});
+
+test('the resume of a run that does not wait is refused', async () => {
+    const hub = createHub({ token: TOKEN, onStart: async () => {} });
+    const owner = await client(hub);
+    await hub.receive(owner.socket, { type: 'start', command: 'run', prompt: 'x' });
+    const runId = hub.runs.keys().next().value;
+    const other = await client(hub);
+    await hub.receive(other.socket, { type: 'resume', runId });
+    assert.equal(other.transport.last('error').code, 'bad_request');
 });
 
 test('a subscriber sees the events of the run, another client does not', async () => {
