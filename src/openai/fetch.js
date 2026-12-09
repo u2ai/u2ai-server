@@ -26,10 +26,11 @@ const DEFAULT_TIMEOUT_MS = 120_000;
  * @param {AsyncIterable<Uint8Array>|null} body the body of the answer
  * @param {Function} arm the arm of the deadline
  * @param {Function} finish the end of the request: the timer and the listener go away
+ * @param {Function} classify the classifier of the failure of the stream
  * @returns {AsyncIterable<Uint8Array>|null}
  * @ai.hint io
  */
-function guardedBody(body, arm, finish) {
+function guardedBody(body, arm, finish, classify) {
     if (!body) {
         return body;
     }
@@ -40,6 +41,10 @@ function guardedBody(body, arm, finish) {
                 arm();
                 yield chunk;
             }
+        } catch (error) {
+            // The failure of the stream is the failure of the request: it must be told
+            // apart from the failure of the network.
+            throw classify(error);
         } finally {
             finish();
         }
@@ -92,6 +97,24 @@ export function createTransport({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
                 }
                 signal?.removeEventListener('abort', onAbort);
             };
+            // The failure of the request: the cancel of the caller, the silence of the
+            // stream and the failure of the network are told apart.
+            const classify = (error) => {
+                if (signal?.aborted) {
+                    return new ApiError('The request was cancelled.', { code: 'ABORTED', cause: error });
+                }
+                if (timedOut) {
+                    return new ApiError(`The request was silent for more than ${timeoutMs} ms.`, {
+                        code: 'TIMEOUT', retryable: true, cause: error,
+                    });
+                }
+                if (error instanceof ApiError) {
+                    return error;
+                }
+                return new ApiError(`Network error: ${error.message}`, {
+                    code: 'NETWORK_ERROR', retryable: true, cause: error,
+                });
+            };
             arm();
             let response;
             try {
@@ -120,7 +143,7 @@ export function createTransport({ timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
             for (const [name, value] of response.headers) plain[name] = value;
             // The headers came: the deadline now guards the **gaps** of the stream, and
             // the answer of the model may be as long as it wants.
-            return { status: response.status, headers: plain, body: guardedBody(response.body, arm, finish) };
+            return { status: response.status, headers: plain, body: guardedBody(response.body, arm, finish, classify) };
         },
     };
 }
