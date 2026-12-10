@@ -318,13 +318,20 @@ test('the copy refuses a tree with a secret', async () => {
 });
 
 test('the catalog holds the file system tools, the terminal ones and the context ones', () => {
-  assert.equal(TOOL_NAMES.length, 19);
+  assert.equal(TOOL_NAMES.length, 22);
   for (const name of TOOL_NAMES) assert.ok(TOOL_SPECS[name], name);
   assert.equal(toolCategory('write_file'), 'write');
   assert.equal(toolCategory('read_file'), 'read');
   assert.equal(toolCategory('run_command'), 'exec');
   assert.equal(toolCategory('scan_workspace'), 'read');
   assert.equal(toolCategory('screenshot'), 'read');
+  // The search of the web reads the network and writes nothing.
+  assert.equal(toolCategory('web_search'), 'read');
+  assert.equal(toolRisk('web_search'), 'low');
+  // The browser with the port of the debugging reads the machine and writes nothing.
+  assert.equal(toolCategory('browser_open'), 'read');
+  // The process in the background runs a program: it is an exec.
+  assert.equal(toolCategory('run_background'), 'exec');
   // The взгляд на картинку: она читается, а не пишется.
   assert.equal(toolCategory('view_image'), 'read');
   assert.equal(toolRisk('view_image'), 'low');
@@ -349,7 +356,7 @@ test('the catalog holds the file system tools, the terminal ones and the context
 
 test('the definitions of the tools are ready for the request', () => {
   const defs = toolDefinitions();
-  assert.equal(defs.length, 19);
+  assert.equal(defs.length, 22);
   for (const def of defs) {
     assert.equal(def.type, 'function');
     assert.ok(def.name);

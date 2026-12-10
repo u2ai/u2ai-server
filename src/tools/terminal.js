@@ -24,6 +24,7 @@
 
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { stat } from 'node:fs/promises';
 import { resolveInside } from '../agent/access.js';
 
 /** The shells a model may name on a single call. Empty means the platform default. */
@@ -138,6 +139,48 @@ export function scriptLaunch(absPath, { shell = null, args = [] } = {}) {
 }
 
 /**
+ * The program of the PATH, the way the shell looks it up.
+ *
+ * On Windows the programs of npm (`npm`, `npx`, `pm2`, `yarn`, `pnpm`) are **shims**:
+ * `npm.cmd` beside `npm.ps1` beside `npm`. Node cannot start a `.cmd` by itself — it
+ * answers `ENOENT` for a program that is plainly on the machine — so the shim is found
+ * here and started through the shell of the system.
+ *
+ * The path of the program itself is used as it is: a path is a path.
+ *
+ * @param {string} name the name of the program
+ * @param {object} env
+ * @returns {Promise<{ file: string, args: string[], shell: boolean }|null>}
+ * @ai.hint io
+ */
+export async function resolveProgram(name, env = process.env) {
+    const wanted = String(name ?? '').trim();
+    if (!wanted) return null;
+    const isWindows = process.platform === 'win32';
+
+    if (wanted.includes('/') || wanted.includes('\\')) {
+        const ext = path.extname(wanted).toLowerCase();
+        const shell = isWindows && (ext === '.cmd' || ext === '.bat');
+        return { file: wanted, args: [], shell };
+    }
+
+    const names = isWindows
+        ? [`${wanted}.exe`, `${wanted}.cmd`, `${wanted}.bat`, `${wanted}.com`, wanted]
+        : [wanted];
+    for (const dir of String(env?.PATH ?? env?.Path ?? '').split(path.delimiter)) {
+        if (!dir.trim()) continue;
+        for (const candidate of names) {
+            const file = path.join(dir.trim(), candidate);
+            const info = await stat(file).catch(() => null);
+            if (!info?.isFile()) continue;
+            const ext = path.extname(candidate).toLowerCase();
+            return { file, args: [], shell: isWindows && (ext === '.cmd' || ext === '.bat') };
+        }
+    }
+    return null;
+}
+
+/**
  * Run one command in the working directory.
  *
  * The result never throws: a failure is an answer with `exitCode` and `error`.
@@ -201,6 +244,18 @@ export async function runProgram({
     }
 
     const started = Date.now();
+    // The environment of the child, and the program of the PATH: the shims of Windows
+    // (`npm.cmd`, `pm2.cmd`, `npx.cmd`) are started through the shell of the system, because
+    // Node cannot start a `.cmd` by itself.
+    const environment = childEnvironment();
+    const program = await resolveProgram(file, environment);
+    const launch = program && program.shell
+        ? {
+            file: process.env.ComSpec || 'cmd.exe',
+            args: ['/d', '/c', program.file, ...args],
+        }
+        : { file, args };
+
     return new Promise((resolve) => {
         let child;
         const output = { stdout: [], stderr: [] };
@@ -268,9 +323,9 @@ export async function runProgram({
         const timer = setTimeout(() => { timedOut = true; stop(); }, budget);
 
         try {
-            child = spawn(file, args, {
+            child = spawn(launch.file, launch.args, {
                 cwd: workdir,
-                env: childEnvironment(),
+                env: environment,
                 stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'],
                 windowsHide: true,
                 windowsVerbatimArguments: Boolean(verbatim),

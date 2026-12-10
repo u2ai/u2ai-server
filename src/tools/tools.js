@@ -43,6 +43,8 @@ import { collectRoleContext } from '../agent/context.js';
 import { readSkill, skillsDirectory } from '../agent/skills.js';
 import { suggest } from './suggest.js';
 import { screenshotPage } from './browser.js';
+import { searchWeb } from './websearch.js';
+import { openBrowser, runBackground } from './devices.js';
 import { createCodeModeRunner } from '@u2ai/shared/agent-code-mode';
 import { repairProgram } from '@u2ai/shared/code-repair';
 import { accessFacilities, accessFacilityDescriptions } from '@u2ai/shared/facility';
@@ -362,6 +364,56 @@ export const TOOL_SPECS = Object.freeze({
             width: nullableInt('The width of the picture in pixels. The default is 1440.'),
             height: nullableInt('The height of the picture in pixels. The default is 900.'),
         }, ['path', 'output', 'url', 'width', 'height']),
+    },
+    web_search: {
+        category: 'read',
+        group: 'net',
+        risk: 'low',
+        description: 'Search the web and read the answer: the links, the titles and the snippets. '
+            + 'Use it when the answer is outside the project — the version of a library, the name of an '
+            + 'API, the way of doing something in a framework, a bug of a tool. Do not use it for what '
+            + 'the project already knows: the files of the project, its AGENTS.md and its skills are the '
+            + 'truth about the project, and they are cheaper than the network. The answer is the plain '
+            + 'text of the results; read it and then open the page that matters.',
+        parameters: schema({
+            query: str('The question of the search, in words. Not a URL.'),
+            limit: nullableInt('How many results to return. The default is 8.'),
+        }, ['limit']),
+    },
+    browser_open: {
+        category: 'read',
+        group: 'browser',
+        risk: 'low',
+        description: 'Open a page in a real browser with the debugging port open, and leave it open. '
+            + 'The browser is the one of the user (Ego Lite when it is installed, otherwise Chrome or Edge), so the page is '
+            + 'the page the user sees: the logins, the extensions, the window. The answer names the port the protocol '
+            + 'opened on (9222, or 9223 when 9222 is taken) and the address of the protocol — the DevTools MCP attaches '
+            + 'to it by that address, and the console, the network and the DOM of the page are readable through it. '
+            + 'Use it when the work has to be seen in the browser of the user, not in a picture of it.',
+        parameters: schema({
+            url: nullableStr('The address of the page (for example http://localhost:5173/). Null = about:blank.'),
+            port: nullableInt('The port of the debugging. The default is 9222, and the next free port is taken when it is taken.'),
+            executable: nullableStr('The browser to start, when it is not the one of the house. The full path of the program.'),
+        }, ['url', 'port', 'executable']),
+    },
+    run_background: {
+        category: 'exec',
+        group: 'processes',
+        risk: 'medium',
+        description: 'Start a process that lives after the run and does not block it. The manager of the processes is '
+            + 'pm2 when it is on the machine (the logs, the restart, the list) and the multiplexer psmux is the second '
+            + 'choice (the session may be attached to). Use it for the things that never end: a dev server, a watcher, a '
+            + 'browser with the debugging port. The answer says how to see the process and how to stop it. '
+            + 'For a command that ends by itself, use `run_command`.',
+        parameters: schema({
+            command: str('The program to start (for example `npm`, `node`, `chrome`). Not a shell line.'),
+            args: {
+                type: 'array',
+                items: str('One argument of the program. A value with spaces is one argument, quotes and all.'),
+                description: 'The arguments of the program.',
+            },
+            name: nullableStr('The name of the process — the name of the session in pm2 and in psmux.'),
+        }, ['args', 'name']),
     },
     ai_image: {
         category: 'write',
@@ -1143,6 +1195,33 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 lines.push('', 'What the page says about itself:', shot.log);
             }
             return { text: lines.join('\n'), data: shot };
+        },
+        web_search: async () => {
+            const found = await searchWeb(params.query ?? '', {
+                limit: Number.isSafeInteger(params.limit) && params.limit > 0 ? params.limit : 8,
+            });
+            const lines = [found.text];
+            if (found.ok && found.results.length) {
+                lines.push('', 'Open the page that matters with the browser of the house, and check what it says.');
+            }
+            return { text: lines.join('\n'), data: { ok: found.ok, results: found.results } };
+        },
+        browser_open: async () => {
+            const opened = await openBrowser({
+                url: params.url ?? null,
+                port: Number.isSafeInteger(params.port) && params.port > 0 ? params.port : undefined,
+                executable: params.executable ?? null,
+            });
+            return { text: opened.text, data: opened };
+        },
+        run_background: async () => {
+            const started = await runBackground({
+                command: params.command ?? '',
+                args: params.args ?? [],
+                name: params.name ?? '',
+                cwd: root,
+            });
+            return { text: started.text, data: started };
         },
     }[name]();
 
