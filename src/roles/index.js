@@ -23,7 +23,7 @@
  * @ai.hint io
  */
 
-import { parseResponse, textPart } from '../openai/responses.js';
+import { parseResponse, textPart } from '@u2ai/shared/openai-responses';
 import { assetPart, scrubDataUrls } from '@u2ai/shared/data-urls';
 import { resolveModelRef, rankPath } from '@u2ai/shared/model-refs';
 import { toolDefinitions, toolCategory } from '../tools/tools.js';

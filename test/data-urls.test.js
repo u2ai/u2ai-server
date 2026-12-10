@@ -18,7 +18,7 @@ import {
     scrubItems,
     sniffType,
 } from '@u2ai/shared/data-urls';
-import { buildResponsesBody } from '../src/openai/responses.js';
+import { buildResponsesBody } from '@u2ai/shared/openai-responses';
 
 /** A small PNG as a data URL. */
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';

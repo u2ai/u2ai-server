@@ -23,7 +23,7 @@
  */
 
 import { COMPLETION_WINDOWS, MAX_COMPLETION_CONTEXT_BYTES, MAX_COMPLETION_FRAME_BYTES } from '../shared/protocol.js';
-import { parseResponse } from '../openai/responses.js';
+import { parseResponse } from '@u2ai/shared/openai-responses';
 import { resolveModelRef } from '@u2ai/shared/model-refs';
 
 /** A line over this size is not sent to the model: it is usually a blob, not code. */

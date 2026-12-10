@@ -146,7 +146,7 @@ export function serverSpecTexts(spec) {
 async function makeClient(spec) {
     if (!spec.model.baseURL) return null;
     try {
-        const { createClient } = await import('../openai/client.js');
+        const { createClient } = await import('@u2ai/shared/openai-client');
         return await createClient({
             config: {
                 model: spec.model.model,

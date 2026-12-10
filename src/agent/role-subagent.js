@@ -35,7 +35,7 @@
 import { stat } from 'node:fs/promises';
 import { runServerWorker } from './worker-runner.js';
 import { createSharedBlock, sharedAvailable } from '@u2ai/shared/shared';
-import { resolveBackends } from '../openai/client.js';
+import { resolveBackends } from '@u2ai/shared/openai-client';
 
 /**
  * The roles a sub-agent of the CLI may inherit.

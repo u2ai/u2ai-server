@@ -17,8 +17,8 @@
  * @ai.hint io
  */
 
-import { createClient } from '../openai/client.js';
-import { parseResponse } from '../openai/responses.js';
+import { createClient } from '@u2ai/shared/openai-client';
+import { parseResponse } from '@u2ai/shared/openai-responses';
 import { collectRoleContext } from './context.js';
 import { resolveModelRef } from '@u2ai/shared/model-refs';
 

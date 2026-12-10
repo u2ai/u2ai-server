@@ -38,11 +38,11 @@ export {
     outputText,
     refusalText,
     normalizeUsage,
-} from './openai/responses.js';
+} from '@u2ai/shared/openai-responses';
 export {
     createClient,
     resolveBackends,
-} from './openai/client.js';
+} from '@u2ai/shared/openai-client';
 export {
     ApiError,
     isAbortError,
@@ -50,21 +50,23 @@ export {
     normalizeHeaders,
     retryDelayMs,
     apiErrorFrom,
-} from './openai/http.js';
-export { createTransport, readBody, parseSSE } from './openai/fetch.js';
+    readBody,
+} from '@u2ai/shared/openai-http';
+export { createTransport } from '@u2ai/shared/openai-fetch';
+export { parseSSE } from '@u2ai/shared/openai-sse';
 export {
     fallbackChain,
     fallbackModels,
     fallbackWorthy,
     modelRefusal,
     withModelFallback,
-} from './openai/fallback.js';
+} from '@u2ai/shared/openai-fallback';
 export {
     DECISIONS_PATH,
     buildDecisionBody,
     parseDecisionAnswer,
     validateDecisionQuestions,
-} from './openai/decision.js';
+} from '@u2ai/shared/openai-decisions';
 export {
     BATCH_ENDPOINT,
     BATCH_WINDOW,

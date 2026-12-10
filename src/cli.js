@@ -33,7 +33,7 @@ import { createServerProfile } from './acp/profile-server.js';
 import { createAcpHouse } from '@u2ai/shared/acp-house';
 import { connectServers } from './client/proxy.js';
 import { acpProxyFromConnections } from '@u2ai/shared/acp-proxy';
-import { createClient } from './openai/client.js';
+import { createClient } from '@u2ai/shared/openai-client';
 import { completeAtCursor } from './agent/autocomplete.js';
 import { discoverSkills, skillsDirectory } from './agent/skills.js';
 import { TOOL_NAMES, TOOL_SPECS, toolAllowed } from './tools/tools.js';

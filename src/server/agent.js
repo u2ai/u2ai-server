@@ -28,8 +28,8 @@
  * @ai.hint io
  */
 
-import { createClient } from '../openai/client.js';
-import { parseResponse, textPart, imagePart } from '../openai/responses.js';
+import { createClient } from '@u2ai/shared/openai-client';
+import { parseResponse, textPart, imagePart } from '@u2ai/shared/openai-responses';
 import { TOOL_NAMES, TOOL_SPECS, toolAllowed, toolDefinitions } from '../tools/tools.js';
 import { signRun } from './publish.js';
 import { resolveModelRef } from '@u2ai/shared/model-refs';

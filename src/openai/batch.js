@@ -23,7 +23,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ApiError } from './http.js';
+import { ApiError } from '@u2ai/shared/openai-errors';
 
 /** The route the batch speaks: the same one the requests inside it use. */
 export const BATCH_ENDPOINT = '/v1/responses';

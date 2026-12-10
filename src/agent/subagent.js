@@ -38,7 +38,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { runSubAgent } from '@u2ai/subagent';
 import { createSharedBlock, sharedAvailable } from '@u2ai/shared/shared';
-import { resolveBackends } from '../openai/client.js';
+import { resolveBackends } from '@u2ai/shared/openai-client';
 import { resolveInside } from '../agent/access.js';
 
 /**

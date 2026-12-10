@@ -434,6 +434,6 @@ export function createServerProfile({
  * @ai.hint io
  */
 async function createApi(config) {
-    const { createClient } = await import('../openai/client.js');
+    const { createClient } = await import('@u2ai/shared/openai-client');
     return await createClient({ config: config ?? {}, env: process.env });
 }

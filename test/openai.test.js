@@ -17,15 +17,16 @@ import {
     imagePart,
     functionTool,
     createStreamReducer,
-} from '../src/openai/responses.js';
+} from '@u2ai/shared/openai-responses';
 import {
     ApiError,
     normalizeBaseURL,
     normalizeHeaders,
     retryDelayMs,
     apiErrorFrom,
-} from '../src/openai/http.js';
-import { parseSSE, readBody } from '../src/openai/fetch.js';
+} from '@u2ai/shared/openai-http';
+import { parseSSE } from '@u2ai/shared/openai-sse';
+import { readBody } from '@u2ai/shared/openai-http';
 import {
     toChatBody,
     fromChatCompletion,
@@ -36,10 +37,10 @@ import {
     chatGaps,
     droppedTools,
     CHAT_PATH,
-} from '../src/openai/chat.js';
-import { fallbackChain, fallbackModels, fallbackWorthy, modelRefusal } from '../src/openai/fallback.js';
-import { resolveBackends } from '../src/openai/client.js';
-import { buildDecisionBody, parseDecisionAnswer, validateDecisionQuestions } from '../src/openai/decision.js';
+} from '@u2ai/shared/openai-chat';
+import { fallbackChain, fallbackModels, fallbackWorthy, modelRefusal } from '@u2ai/shared/openai-fallback';
+import { resolveBackends } from '@u2ai/shared/openai-client';
+import { buildDecisionBody, parseDecisionAnswer, validateDecisionQuestions } from '@u2ai/shared/openai-decisions';
 import { buildBatchJsonl, parseBatchResults, batchEndpointFor } from '../src/openai/batch.js';
 import { getModelProfile, snapEffort, contextBytes, maxOutputFor } from '@u2ai/shared/model';
 import { defaults } from '../src/config/defaults.js';

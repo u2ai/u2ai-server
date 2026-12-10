@@ -6,12 +6,10 @@
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
-    "./shared": "./src/shared/house/shared.js",
-    "./protocol": "./src/shared/house/protocol.js",
-    "./worker": "./src/shared/house/worker.js",
-    "./code-mode": "./src/shared/house/code-mode.js",
-    "./code-libraries": "./src/shared/house/code-libraries.js",
-    "./ramdisk": "./src/access/ramdisk.js",
+    "./protocol": "./src/shared/protocol.js",
+    "./encoder": "./src/shared/encoder.js",
+    "./decoder": "./src/shared/decoder.js",
+    "./format": "./src/shared/format.js",
     "./acp": "./src/acp/index.js"
   },
   "bin": {

@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createTransport } from '../src/openai/fetch.js';
+import { createTransport } from '@u2ai/shared/openai-fetch';
 
 /**
  * The pause between the pieces — and the abort of the request ends it.
