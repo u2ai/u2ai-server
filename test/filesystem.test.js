@@ -318,7 +318,7 @@ test('the copy refuses a tree with a secret', async () => {
 });
 
 test('the catalog holds the file system tools, the terminal ones and the context ones', () => {
-  assert.equal(TOOL_NAMES.length, 18);
+  assert.equal(TOOL_NAMES.length, 19);
   for (const name of TOOL_NAMES) assert.ok(TOOL_SPECS[name], name);
   assert.equal(toolCategory('write_file'), 'write');
   assert.equal(toolCategory('read_file'), 'read');
@@ -336,6 +336,9 @@ test('the catalog holds the file system tools, the terminal ones and the context
   // writes the files with its own hands.
   assert.equal(toolCategory('code_mode'), 'write');
   assert.equal(toolRisk('code_mode'), 'medium');
+  // The pictures are written into the working directory, so the tool is a write.
+  assert.equal(toolCategory('ai_image'), 'write');
+  assert.equal(toolRisk('ai_image'), 'medium');
   assert.equal(toolRisk('delete_file'), 'high');
   assert.equal(toolCategory('nope'), null);
   assert.equal(describeTool('nope'), null);
@@ -346,7 +349,7 @@ test('the catalog holds the file system tools, the terminal ones and the context
 
 test('the definitions of the tools are ready for the request', () => {
   const defs = toolDefinitions();
-  assert.equal(defs.length, 18);
+  assert.equal(defs.length, 19);
   for (const def of defs) {
     assert.equal(def.type, 'function');
     assert.ok(def.name);

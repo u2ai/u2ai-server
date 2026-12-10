@@ -11,7 +11,7 @@
  *   The category decides the approval: `read` is usually free, `write` asks, `exec` asks
  *   more. The risk says how much the tool may break when it goes wrong.
  *
- * @depends agent/access, tools/filesystem, tools/terminal, tools/cache, shared/format
+ * @depends agent/access, tools/filesystem, tools/terminal, tools/external, tools/cache, shared/format
  * @usedBy agent/roles, server/mcp, server/http
  * @exports TOOL_SPECS, TOOL_NAMES, TOOL_CATEGORIES, TOOL_RISKS, TOOL_ALIASES, toolDefinitions,
  *          describeTool, toolCategory, toolRisk, toolsByCategory, toolAllowed, resolveToolName,
@@ -31,6 +31,7 @@ import {
     copyPath,
 } from './filesystem.js';
 import { runCommand, runProgram, scriptLaunch, SHELLS } from './terminal.js';
+import { runExternalCli } from './external.js';
 import { resolveInside } from '../agent/access.js';
 import { createAccess } from '@u2ai/shared/access';
 import { createFlatFileSystem, FLATFS_LIMITS } from '@u2ai/shared/fs-flatfs';
@@ -362,6 +363,34 @@ export const TOOL_SPECS = Object.freeze({
             height: nullableInt('The height of the picture in pixels. The default is 900.'),
         }, ['path', 'output', 'url', 'width', 'height']),
     },
+    ai_image: {
+        category: 'write',
+        group: 'images',
+        risk: 'medium',
+        description: 'Make or change a picture with the `ai-image` CLI of the house. The CLI is '
+            + '@u2ai/images and it owns the models of the pictures; this tool only calls it, and '
+            + 'the picture is written into the working directory — name the output file yourself '
+            + 'when the command writes one. The commands: generate (a picture from a prompt), edit '
+            + '(change an existing one, with optional references), vectorize (raster to SVG), svg '
+            + '(edit, polish, inspect or draw a vector document), decorate (a decorative layer: a '
+            + 'CSS rule or an SVG file), crop (a box, or its padding off), pad (extend the canvas), '
+            + 'fit (a picture into a frame), resize, enhance (enlarge with the model), trim (the '
+            + 'uniform edges off), split (a grid of tiles), alpha (a real alpha channel), background '
+            + '(cut the subject out of its background), compare (a sheet and a difference map), '
+            + 'filter (blur, sharpen, colours, grey), info (what a picture is), b64 (the bytes as '
+            + 'a data URL, so a model can see it), draw (a picture locally, without a model), and '
+            + 'process (the whole pipeline over a task). Use it when the task asks for a picture, an '
+            + 'icon, an illustration, or a visual change to one.',
+        parameters: schema({
+            command: str('The command of `ai-image`: generate | edit | vectorize | svg | decorate | crop | pad '
+                + '| fit | resize | enhance | trim | split | alpha | background | compare | filter | info | b64 | draw | process.'),
+            args: {
+                type: 'array',
+                items: str('One argument of the command. A prompt with spaces is one argument, quotes and all.'),
+                description: 'The arguments of the command, one string each.',
+            },
+        }, ['command']),
+    },
 });
 
 /** The names of the tools of the package. */
@@ -392,6 +421,33 @@ const WRITE_TOOLS = new Set(['write_file', 'replace_in_file']);
 export function resolveToolName(name) {
     const key = String(name ?? '').trim();
     return TOOL_ALIASES[key] ?? key;
+}
+
+/**
+ * The pictures the run of `ai-image` made.
+ *
+ * The CLI answers with a machine report: one JSON object per line, and the last one says
+ * what the command did and which files it wrote. The model has to know where the pictures
+ * lie, or it asks for one it cannot see.
+ * @param {string} text the answer of the CLI
+ * @returns {string[]}
+ * @ai.hint pure
+ */
+function picturesOf(text) {
+    const files = new Set();
+    const add = (value) => {
+        if (typeof value === 'string' && value.trim()) files.add(value.trim());
+    };
+    for (const line of String(text ?? '').split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) continue;
+        let report = null;
+        try { report = JSON.parse(trimmed); } catch { continue; }
+        if (!report || typeof report !== 'object') continue;
+        if (Array.isArray(report.files)) for (const file of report.files) add(file);
+        if (typeof report.file === 'string') add(report.file);
+    }
+    return [...files];
 }
 
 /**
@@ -485,6 +541,7 @@ async function stateOf(root, file, title, options = {}) {
         case 'run_script': return `ran ${data?.path ?? 'the script'}`;
         case 'read_skill': return `read the skill ${args.name ?? ''}`.trim();
         case 'subagent': return `handed work to the sub-agent ${args.role ?? ''}`.trim();
+        case 'ai_image': return `made a picture with ${args.command ?? 'ai-image'}`;
         default: return `ran ${name}`;
     }
 }
@@ -679,6 +736,7 @@ const GROUP_FLAGS = Object.freeze({
     subagent: 'subagent',
     browser: 'browser',
     code_mode: 'code_mode',
+    images: 'images',
 });
 
 /**
@@ -894,6 +952,32 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             return {
                 text: `# ${skill.name}\n\n${head}${skill.body}`,
                 data: { name: skill.name, description: skill.description, path: skill.path },
+            };
+        },
+        // The pictures are made by another package of the house: `ai-image` owns the models
+        // and the pipeline of the pictures, and the server only calls it.
+        ai_image: async () => {
+            const command = String(params.command ?? '').trim();
+            const args = Array.isArray(params.args) ? params.args.map((item) => String(item)) : [];
+            // The machine answer of the CLI: it names the pictures of the run, and the
+            // model has to know where they lie — otherwise it asks for a picture it
+            // cannot see.
+            const out = await runExternalCli('ai-image', [command, ...args, '--json'], {
+                root,
+                cwd: root,
+                env: process.env,
+            });
+            if (out.code !== 0) {
+                throw new Error(`ai-image ${command} exited with code ${out.code}: ${out.stderr.trim() || out.stdout.trim()}`);
+            }
+            const files = picturesOf(out.stdout);
+            const answer = [
+                (out.stdout.trim() || out.stderr.trim() || 'ai-image finished.'),
+                files.length ? `\nThe pictures of this run:\n${files.map((file) => `- ${file}`).join('\n')}` : '',
+            ].filter(Boolean).join('\n');
+            return {
+                text: answer,
+                data: { command, args, code: out.code, files },
             };
         },
         // The hand-over to a sub-agent is not run here: the tool is wired in the agent of

@@ -23,7 +23,7 @@ ai-serve --help
 | The MCP server (`src/server/mcp.js`) | JSON-RPC 2.0 without an SDK: `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`. Stdio or HTTP. |
 | The ACP agent (`src/acp/*`) | The Agent Client Protocol: `initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/request_permission`, `session/list`, `session/close`. Stdio, for any editor. |
 | The stdio transports (`src/server/stdio.js`, `src/client/stdio.js`) | The line of JSON that goes in and the line of JSON that comes out: the server of the package and the child process of an outside server. |
-| The tools (`src/tools/*`) | The catalog of the agent: the filesystem, the terminal, the map of the workspace, the suggestions, the eye (the screenshot of the page), the hand-over to a sub-agent. |
+| The tools (`src/tools/*`) | The catalog of the agent: the filesystem, the terminal, the map of the workspace, the suggestions, the eye (the screenshot of the page), the pictures (the `ai-image` CLI of the house), the hand-over to a sub-agent. |
 | The roles (`src/roles/*`) | The loop of the agent: the analyzer, the director, the executor, the tooler, the suggester. |
 | The sub-agents (`src/agent/subagent.js`) | The hand-over of a bounded task to a separate worker — a thread or a process — that inherits the role, the tools, the rights and the API data of the run. |
 | The OpenAI layer (`src/openai/*`) | The Responses API first, the Chat Completions as the fallback, the rotation of the backends with the retries. |
@@ -457,10 +457,25 @@ of a message without a data URL are not touched.
 | `collect_context` | read | low | The card of the workspace, the `AGENTS.md` files, the files of `@path`. |
 | `suggest` | read | low | The paths and the commands that fit the context. |
 | `screenshot` | read | low | A screenshot of the page of the working directory, taken in a real browser. |
+| `ai_image` | write | medium | Make or change a picture with the `ai-image` CLI of the house. |
 
 The configuration decides which of them the model sees: `tools.allowWrite: false` hides
 every tool of the category `write`, `tools.allowTerminal: false` hides the category `exec`,
-`tools.browser: false` hides the eye, and `tools.skills: false` hides `read_skill`.
+`tools.browser: false` hides the eye, `tools.images: false` hides the pictures, and
+`tools.skills: false` hides `read_skill`.
+
+### The pictures of the house
+
+The pictures are not the work of the server: the package `@u2ai/images` owns them, its CLI is
+`ai-image`, and the server calls it. The tool `ai_image` takes the command of the CLI and its
+arguments — `generate`, `edit`, `vectorize`, `svg`, `decorate`, `crop`, `pad`, `fit`,
+`resize`, `enhance`, `trim`, `split`, `alpha`, `background`, `compare`, `filter`, `info`,
+`b64`, `draw`, `process` — and the picture is written into the working directory. The answer
+names the files of the run, so the model knows where the picture lies and can look at it.
+
+The binary is looked for in this order: the variable of the system that names it
+(`AI_IMAGE_BIN`), the checkout of the sibling package next to the server, the installed
+package, and the `PATH`. A `.js` entry is run with the same Node that runs the server.
 
 ### The eye of the service
 

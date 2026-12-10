@@ -150,6 +150,8 @@ export const defaults = {
     code_mode: true,
     /** The eye of the service: shoot the page of the working directory. */
     browser: true,
+    /** Make pictures with the `ai-image` CLI of the house. */
+    images: true,
     /** Let the tools write; when false the service is read-only. */
     allowWrite: true,
     /** Let the tools run commands; when false the terminal is off. */
