@@ -417,9 +417,22 @@ export async function runRole(role, {
  * @ai.hint io
  */
 export async function runAgent({ task, ...options } = {}) {
-    const analysis = await runRole('analyzer', { ...options, task });
-    const plan = await runRole('director', { ...options, task, analysis: analysis.analysis });
-    const execution = await runRole('executor', { ...options, task, plan: plan.plan, analysis: analysis.analysis });
+    // **The context is collected once for the run.** The three roles read the same
+    // project, and the card of a project does not change under the run: collecting it
+    // three times is three walks of the same tree and three readings of the same rules.
+    const settings = resolveRoleSettings(options.config, 'agent');
+    let context = null;
+    if (settings.context) {
+        context = await collectRoleContext({
+            root: options.root,
+            task,
+            role: 'agent',
+            home: options.config?.home ?? null,
+        });
+    }
+    const analysis = await runRole('analyzer', { ...options, task, context });
+    const plan = await runRole('director', { ...options, task, analysis: analysis.analysis, context });
+    const execution = await runRole('executor', { ...options, task, plan: plan.plan, analysis: analysis.analysis, context });
     return {
         analysis: analysis.analysis,
         plan: plan.plan,

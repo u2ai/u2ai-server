@@ -34,6 +34,8 @@ import { TOOL_NAMES, TOOL_SPECS, toolAllowed, toolDefinitions } from '../tools/t
 import { signRun } from './publish.js';
 import { resolveModelRef } from '@u2ai/shared/model-refs';
 import { buildSkillInstructions, discoverSkills, skillsDirectory } from '../agent/skills.js';
+import { collectRoleContext } from '../agent/context.js';
+import { createToolProxy } from '../client/proxy.js';
 import { SERVER_SUBAGENT_NAMES, subagentNote, createSubagentSpawner } from '../agent/subagent.js';
 import { VISION_INSTRUCTIONS } from '@u2ai/shared/vision';
 import { sniffType } from '@u2ai/shared/data-urls';
@@ -149,6 +151,39 @@ export const AGENT_INSTRUCTIONS = [
     VISION_INSTRUCTIONS,
 ].join(' ');
 
+/**
+ * The context of a run: the card of the project and the rules of the project.
+ *
+ * The agent of the editor works in a project it has not seen. The card tells it what the
+ * project is — the kind of it, the manifest, the files of the entry, the header of the
+ * theme or of the plugin — and the rules of the project (`AGENTS.md`) come with it.
+ *
+ * The context is collected **once** for the run: the roles of a run read the same
+ * project, and the card of a project does not change under the run.
+ *
+ * @param {string} root the root of the run
+ * @param {string} task the question of the run
+ * @param {object|null} config
+ * @returns {Promise<string>}
+ * @ai.hint io
+ */
+async function runContext(root, task, config) {
+    try {
+        const collected = await collectRoleContext({
+            root,
+            task,
+            role: 'agent',
+            home: config?.home ?? null,
+        });
+        return collected.text || '';
+    } catch (error) {
+        // The context is a help, and a help that cannot be read is not a reason to fail
+        // the work: the agent will read the project by itself.
+        console.warn('[ai-serve] the context of the run failed', error);
+        return '';
+    }
+}
+
 /** The words the model is given when the client asks for the work. */
 const RUN_INSTRUCTIONS = [
     'You are the agent of a code editor. Do the work the client asks for.',
@@ -253,6 +288,46 @@ function modelToolCatalog(own, clientTools = []) {
 }
 
 /**
+ * The tools of a run as the model sees them: the definitions.
+ *
+ * The name of a tool is not a tool: the model needs the description of it and the shape of
+ * its arguments. A caller may name the tools or describe them — the bus names them, the
+ * protocol describes them — and both are accepted here.
+ *
+ * @param {string[]} own the names of the tools of the house
+ * @param {Array<string|object>} requested the tools the caller asked for
+ * @returns {Array<{ name: string, description: string, parameters: object, category: string|null }>}
+ * @ai.hint pure
+ */
+function toolDefinitionsOf(own, requested) {
+    const list = Array.isArray(requested) ? requested : [];
+    const out = [];
+    for (const item of list) {
+        if (typeof item === 'string') {
+            const name = item.trim();
+            if (!name) continue;
+            out.push({
+                name,
+                description: TOOL_SPECS[name]?.description ?? '',
+                parameters: TOOL_SPECS[name]?.parameters ?? { type: 'object', properties: {} },
+                category: TOOL_SPECS[name]?.category ?? null,
+            });
+            continue;
+        }
+        if (!item || typeof item !== 'object') continue;
+        const name = String(item.name ?? '').trim();
+        if (!name) continue;
+        out.push({
+            name,
+            description: item.description ?? '',
+            parameters: item.parameters ?? { type: 'object', properties: {} },
+            category: item.category ?? null,
+        });
+    }
+    return out;
+}
+
+/**
  * Create the agent of the bus.
  *
  * The agent is the runner the hub calls: it gives the agent the run and the frame of the
@@ -277,6 +352,37 @@ export function createServerAgent({
 } = {}) {
     if (!hub) throw new Error('The agent needs the hub of the bus.');
     let clientPromise = null;
+    // The sessions that already carry the card of the project. The card is collected once
+    // for a session: the prompts of a session share the project, and the card of a project
+    // does not change under the work.
+    const contexted = new Set();
+    // The proxy of the external MCP servers. The list lives in `~/.ai-serve/mcp.json`, and
+    // the proxy is made **once** — on the first run that needs it — and kept for the life
+    // of the server.
+    //
+    // A server that does not come up is a warning, not a reason to refuse the work: the
+    // tools of the other servers are still there, and the run goes on without the ones of
+    // the broken server.
+    let proxyPromise = null;
+    const mcpProxy = async () => {
+        const servers = Array.isArray(config?.mcpServers) ? config.mcpServers : [];
+        if (!servers.length) { return null; }
+        if (!proxyPromise) {
+            proxyPromise = createToolProxy(servers, { env: process.env })
+                .then((proxy) => {
+                    for (const failure of proxy.errors ?? []) {
+                        console.warn(`[ai-serve] the MCP server ${failure.name} is not available: ${failure.message}`);
+                    }
+                    return proxy;
+                })
+                .catch((error) => {
+                    proxyPromise = null;
+                    console.warn('[ai-serve] the external MCP servers failed', error);
+                    return null;
+                });
+        }
+        return await proxyPromise;
+    };
 
     /**
      * The API client of the agent. It is made on the first run, so the server starts even
@@ -455,15 +561,30 @@ export function createServerAgent({
         if (typeof observer === 'function') observer(started);
         let answer;
         try {
-            answer = await hub.runTool(run.id, name, args, {
-                root: rootOf(run, frame),
-                config,
-                signal,
-                approve: frame?.approve ?? approve,
-                // **Закон трёх попыток.** Провал программы чинит модель: починке нужен
-                // клиент API, и он у агента уже есть.
-                client: await api().catch(() => null),
-            });
+            // **The external MCP servers first.** The tool of an external server belongs to
+            // it and to nobody else: the model calls `server__tool`, and the call goes to
+            // the server that owns the tool.
+            const proxy = await mcpProxy();
+            if (proxy?.has(name)) {
+                const result = await proxy.call(name, args);
+                answer = {
+                    ok: Boolean(result?.ok),
+                    output: typeof result?.text === 'string' ? result.text : '',
+                    summary: result?.ok ? 'done' : 'failed',
+                    changes: [],
+                    error: result?.error ?? null,
+                };
+            } else {
+                answer = await hub.runTool(run.id, name, args, {
+                    root: rootOf(run, frame),
+                    config,
+                    signal,
+                    approve: frame?.approve ?? approve,
+                    // **Закон трёх попыток.** Провал программы чинит модель: починке нужен
+                    // клиент API, и он у агента уже есть.
+                    client: await api().catch(() => null),
+                });
+            }
         } catch (error) {
             answer = {
                 ok: false,
@@ -606,14 +727,35 @@ export function createServerAgent({
             if (part && typeof part === 'object') content.push(part);
         }
         const input = [{ role: 'user', content }];
-        const tools = Array.isArray(request.tools) && request.tools.length
-            ? request.tools
-            : toolsOfRun(config, frame);
+        // The tools of the run as the model sees them: the definitions. The caller of the
+        // protocol names the tools it wants, and a name is not a tool — the model needs
+        // the description and the shape of the arguments.
+        const own = toolsOfRun(config, frame);
+        const requested = Array.isArray(request.tools) && request.tools.length ? request.tools : own;
+        const tools = toolDefinitionsOf(own, requested);
+        // The tools of the external MCP servers: the model calls them by the name of their
+        // server, and the call goes to the server that owns the tool.
+        const proxy = await mcpProxy();
+        const mcpTools = Array.isArray(proxy?.tools) ? proxy.tools : [];
+        if (mcpTools.length) { tools.push(...mcpTools); }
         // The mode of the session: он решает, чем живёт агент — его слова и его бюджет.
         const mode = String(request.mode ?? 'run');
         // The правило делегирования: без него модель не знает, что работа может уйти
         // в субагента. В прогоне шины оно есть, и в ходе протокола — тоже.
         const base = rootOf(run, frame);
+        // **The card of the project.** The agent of the editor works in a project it has
+        // not seen: the card tells it what the project is (the kind of it, the manifest, the
+        // files of the entry), and the rules of the project (`AGENTS.md`) come with it.
+        //
+        // The context is collected **once** for the session: the prompts of a session
+        // share the project, and the card of a project does not change under the work.
+        if (!contexted.has(run.id)) {
+            contexted.add(run.id);
+            const contextText = await runContext(base, asked, config);
+            if (contextText) {
+                content.push(textPart(`Context:\n${contextText}`));
+            }
+        }
         const skillCatalogue = buildSkillInstructions(await discoverSkills(base, {
             extraDirs: skillsDirectory(config) ? [skillsDirectory(config)] : [],
         }));
@@ -907,7 +1049,13 @@ export function createServerAgent({
         const clientTools = command === 'ask' || typeof hub?.listClientTools !== 'function'
             ? []
             : hub.listClientTools();
-        const tools = modelToolCatalog(own, clientTools);
+        // **The tools of the external MCP servers.** The server of the editor talks to the
+        // site of the user through them: the WordPress of the machine, the tools of the
+        // database, the tools of the house of the team. Their names carry the name of the
+        // server: `wordpress-remote__wp_get_posts`.
+        const proxy = await mcpProxy();
+        const mcpTools = Array.isArray(proxy?.tools) ? proxy.tools : [];
+        const tools = modelToolCatalog(own, [...clientTools, ...mcpTools]);
         const ownNames = own;
         const baseSystem = instructions ?? (
             command === 'run' ? RUN_INSTRUCTIONS : command === 'chat' ? CHAT_INSTRUCTIONS : AGENT_INSTRUCTIONS
@@ -959,6 +1107,17 @@ export function createServerAgent({
                 const carried = continues && typeof hub?.historyOf === 'function'
                     ? hub.historyOf(continues)
                     : null;
+                // **The card of the project.** The agent of the editor works in a project
+                // it has not seen: the card tells it what the project is (the kind of it,
+                // the manifest, the files of the entry, the header of the theme or of the
+                // plugin), and the rules of the project (`AGENTS.md`) come with it.
+                //
+                // A continuation carries the conversation, and the conversation already
+                // carries the card — so the card is collected once for the work.
+                if (!Array.isArray(carried) || !carried.length) {
+                    const contextText = await runContext(rootOf(run, frame), prompt, config);
+                    if (contextText) { content.push(textPart(`Context:\n${contextText}`)); }
+                }
                 const input = Array.isArray(carried) && carried.length
                     ? [...carried, { role: 'user', content }]
                     : [{ role: 'user', content }];

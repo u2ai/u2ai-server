@@ -21,6 +21,7 @@
 import path from 'node:path';
 import { readdir, readFile } from 'node:fs/promises';
 import { NOISY_DIRS, isProtectedFileName, isForbiddenDirName, resolveInside } from '../agent/access.js';
+import { detectWordPress } from '../agent/wordpress.js';
 import { parseJsonc } from './context.js';
 
 /** How deep the search walks into the tree. */
@@ -131,6 +132,18 @@ export async function suggestCommands({ root, limit = MAX_SUGGESTIONS } = {}) {
     if (has('Dockerfile')) commands.push('docker build -t app .');
     if (has('tsconfig.json')) commands.push('npx tsc --noEmit');
     if (has('eslint.config.js') || has('.eslintrc.json')) commands.push('npx eslint .');
+    // **WordPress.** The project of WordPress has its own tools, and the agent has to know
+    // their names: the check of a file of PHP, the environment of the local site, the CLI of
+    // WordPress and the linter of the directory of plugins.
+    const wordpress = await detectWordPress(base);
+    if (wordpress) {
+        commands.push('php -l <file>');
+        if (has('.wp-env.json')) commands.push('wp-env start');
+        if (has('composer.json')) commands.push('composer install');
+        if (wordpress.kind === 'theme') commands.push('wp theme list');
+        else if (wordpress.kind === 'plugin') commands.push('wp plugin list');
+        if (has('composer.json')) commands.push('phpcs --standard=WordPress .');
+    }
     return { commands: [...new Set(commands)].slice(0, Math.max(1, limit)) };
 }
 

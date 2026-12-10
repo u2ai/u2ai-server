@@ -29,6 +29,7 @@ import path from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { resolveInside } from './access.js';
 import { scanWorkspace, formatWorkspace } from '../tools/context.js';
+import { discoverSkills } from './skills.js';
 import { clipMiddle } from '../shared/format.js';
 
 /** The names of the rules of a project, in the order of the search. */
@@ -39,6 +40,21 @@ const AGENTS_CAP = 16 * 1024;
 
 /** The largest number of rules files the context holds. */
 const AGENTS_FILE_CAP = 8;
+
+/**
+ * The largest context that goes into the prompt of a role.
+ *
+ * The context is the card of the project and the rules of the project, and both of them
+ * are read whole: the rules of a project are its law, and a rule cut in the middle is a
+ * rule that does not exist. But the context goes into **every** request of a run, and a
+ * prompt that carries a hundred kilobytes of rules is a prompt that costs a lot of
+ * tokens for every turn of the work.
+ *
+ * So the whole is bounded, and the bound is a third of the room of the rules of one file:
+ * the rules of the project and the card of the project fit, and the rest of the world
+ * does not.
+ */
+export const CONTEXT_TOTAL_CAP = 32 * 1024;
 
 /**
  * One mention of a file: `@src/index.js` or `@src/index.js#10-40`.
@@ -177,7 +193,7 @@ export function formatRoleContext(context) {
             lines.push(`- ${mention.path}${range}`);
         }
     }
-    return lines.join('\n');
+    return clipMiddle(lines.join('\n'), CONTEXT_TOTAL_CAP);
 }
 
 /**
@@ -190,9 +206,14 @@ export function formatRoleContext(context) {
  * @exports
  * @ai.hint io
  */
-export async function collectRoleContext({ root, task = '', role = 'agent', home = null } = {}) {
+export async function collectRoleContext({ root, task = '', role = 'agent', home = null, env = process.env, extraDirs = [] } = {}) {
     const base = path.resolve(String(root ?? process.cwd()));
-    const card = await scanWorkspace(base, { task });
+    // The names of the packs that are installed: the card names only the packs that the
+    // model can really open.
+    const installed = await discoverSkills(base, { env, extraDirs })
+        .then((skills) => skills.map((skill) => skill.name))
+        .catch(() => null);
+    const card = await scanWorkspace(base, { task, skills: installed });
     const agents = await discoverAgents({ cwd: base, home });
     const mentions = [];
     for (const mention of collectMentions(task)) {

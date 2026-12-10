@@ -21,8 +21,9 @@
  */
 
 import path from 'node:path';
-import { open, readFile, stat } from 'node:fs/promises';
+import { open, readFile, readdir, stat } from 'node:fs/promises';
 import { isProtectedFileName, isForbiddenDirName, resolveInside } from '../agent/access.js';
+import { detectWordPress, parseHeader, wordpressSkillNames } from '../agent/wordpress.js';
 import { clipMiddle } from '../shared/format.js';
 
 /** The root `index.html` at or under this size goes into the card in full. */
@@ -496,6 +497,15 @@ export function formatWorkspace(card) {
         for (const note of card.notes) lines.push(`- ${note}`);
     }
     if (card.packageText) lines.push('', 'package.json:', clipMiddle(card.packageText, CONTEXT_CAP));
+    if (card.composerText) lines.push('', 'composer.json:', clipMiddle(card.composerText, CONTEXT_CAP));
+    if (card.wordpressHeader && Object.keys(card.wordpressHeader).length) {
+        lines.push('', 'The header of WordPress:');
+        for (const [key, value] of Object.entries(card.wordpressHeader)) lines.push(`- ${key}: ${value}`);
+    }
+    if (card.wordpressSkills?.length) {
+        lines.push('', 'The standards of this project are in the skills. Read them with `read_skill` before the work:');
+        for (const name of card.wordpressSkills) lines.push(`- ${name}`);
+    }
     if (card.configFile && card.configText) lines.push('', `${card.configFile}:`, clipMiddle(card.configText, CONTEXT_CAP));
     lines.push('', 'Aliases:');
     let aliases = 0;
@@ -603,6 +613,58 @@ function collectExportFiles(value, out, depth) {
 }
 
 /**
+ * The card of a project of WordPress: the header, the files and the notes.
+ *
+ * The header of the theme or of the plugin is the contract with WordPress: the version,
+ * the text domain, the version of PHP it needs. The model has to see it before it writes
+ * a line of PHP — a plugin that names another text domain is a plugin that cannot be
+ * translated.
+ *
+ * @param {string} root
+ * @param {{ kind: string, files: string[] }} detection
+ * @param {object|null} composer the parsed `composer.json`
+ * @returns {Promise<{ notes: string[], files: object[], header: Record<string, string> }>}
+ * @ai.hint io
+ */
+async function wordPressCard(root, detection, composer) {
+    const notes = [];
+    const files = [];
+    const header = {};
+
+    // The header: the theme reads it from `style.css`, the plugin from its own file.
+    const headerFile = detection.kind === 'theme'
+        ? 'style.css'
+        : detection.files.find((name) => name.endsWith('.php'));
+    if (headerFile) {
+        const head = await readTextFile(root, headerFile);
+        if (head) {
+            const parsed = parseHeader(head.text);
+            for (const key of ['Theme Name', 'Plugin Name', 'Version', 'Requires at least', 'Requires PHP', 'Text Domain', 'License']) {
+                if (parsed[key]) header[key] = parsed[key];
+            }
+        }
+    }
+    if (header['Requires PHP']) notes.push(`The project needs PHP ${header['Requires PHP']}.`);
+    if (header['Text Domain']) notes.push(`The text domain of the project is "${header['Text Domain']}".`);
+    if (header['Requires at least']) notes.push(`The project needs WordPress ${header['Requires at least']} or newer.`);
+    if (composer?.require?.php) notes.push(`composer.json asks for PHP ${composer.require.php}.`);
+
+    for (const name of detection.files) {
+        files.push({ path: name, role: 'read', reason: 'a file of the project of WordPress' });
+    }
+    // The templates of the root of a theme: they are the files the work touches.
+    const names = await readdir(root, { withFileTypes: true }).catch(() => []);
+    for (const entry of names) {
+        if (!entry.isFile() || !entry.name.endsWith('.php')) continue;
+        if (files.some((file) => file.path === entry.name)) continue;
+        if (files.length >= 24) break;
+        files.push({ path: entry.name, role: 'read', reason: 'a template of the theme' });
+    }
+
+    return { notes, files, header };
+}
+
+/**
  * Read `package.json`, `tsconfig.json` or `jsconfig.json`, the import maps, and the root
  * `index.html`.
  *
@@ -613,12 +675,15 @@ function collectExportFiles(value, out, depth) {
  * @exports
  * @ai.hint io
  */
-export async function scanWorkspace(root, { task = '' } = {}) {
+export async function scanWorkspace(root, { task = '', skills = null } = {}) {
     const packageFile = await readTextFile(root, 'package.json');
     const tsconfigFile = await readTextFile(root, 'tsconfig.json');
     const jsconfigFile = tsconfigFile ? null : await readTextFile(root, 'jsconfig.json');
     const indexFile = await readTextFile(root, 'index.html');
-    if (!packageFile && !tsconfigFile && !jsconfigFile && !indexFile) return null;
+    // WordPress: a theme, a plugin and a block have no manifest of npm, and the card of
+    // the workspace must not be empty for them.
+    const wordpress = await detectWordPress(root);
+    if (!packageFile && !tsconfigFile && !jsconfigFile && !indexFile && !wordpress) return null;
 
     const notes = [];
     const pkg = packageFile ? parseJsonc(packageFile.text) : null;
@@ -627,6 +692,14 @@ export async function scanWorkspace(root, { task = '' } = {}) {
     const configRead = tsconfigFile ?? jsconfigFile;
     const configJson = configRead ? parseJsonc(configRead.text) : null;
     if (configRead && !configJson) notes.push(`${configFile} is not valid JSON.`);
+
+    // The card of WordPress: the manifest of composer, the header of the theme or of the
+    // plugin, and the files the project consists of.
+    const composerFile = await readTextFile(root, 'composer.json');
+    const composer = composerFile ? parseJsonc(composerFile.text) : null;
+    if (composerFile && !composer) notes.push('composer.json is not valid JSON.');
+    const wordpressCard = wordpress ? await wordPressCard(root, wordpress, composer) : null;
+    if (wordpressCard) notes.push(...wordpressCard.notes);
 
     let paths = configJson?.compilerOptions?.paths ?? null;
     let baseUrl = configJson?.compilerOptions?.baseUrl ?? null;
@@ -644,7 +717,9 @@ export async function scanWorkspace(root, { task = '' } = {}) {
 
     const hasIndex = Boolean(indexFile);
     const hasPackage = Boolean(packageFile);
-    const kind = hasPackage && hasIndex ? 'node-frontend' : hasIndex || (!hasPackage && configFile) ? 'frontend' : 'node';
+    const kind = wordpress
+        ? `wordpress-${wordpress.kind}`
+        : hasPackage && hasIndex ? 'node-frontend' : hasIndex || (!hasPackage && configFile) ? 'frontend' : 'node';
     const prefer = kind === 'node' ? 'node' : 'browser';
     const importMaps = [];
     const packageMap = asImportMap(pkg?.imports);
@@ -726,6 +801,12 @@ export async function scanWorkspace(root, { task = '' } = {}) {
     }
     if (html && /index\.html/i.test(String(task ?? ''))) addFile({ path: 'index.html', role: 'edit', reason: 'the root index.html' });
 
+    // The files of the project of WordPress: the templates and the manifests of the theme
+    // or of the plugin are the files the work touches.
+    if (wordpressCard) {
+        for (const item of wordpressCard.files) addFile(item);
+    }
+
     const entries = [];
     for (const spec of packageEntries(pkg)) {
         const found = await firstExisting(spec);
@@ -781,5 +862,29 @@ export async function scanWorkspace(root, { task = '' } = {}) {
         indexHtml: html,
         files,
         notes,
+        // WordPress: the manifest of composer, the header of the theme or of the plugin,
+        // and the packs that carry the standards of the kind.
+        composerText: composerFile?.text ?? null,
+        wordpressHeader: wordpressCard?.header ?? null,
+        wordpressSkills: wordpress ? fittedSkills(wordpress.kind, skills) : [],
     };
+}
+
+/**
+ * The packs of the standards of a kind of WordPress that are installed.
+ *
+ * The list of the packs of the kind is known, but a pack that is not installed cannot be
+ * opened — and a card that names a pack that is not there sends the model after a file
+ * that does not exist. So the card names only the packs that are there.
+ *
+ * @param {string} kind
+ * @param {string[]|null} installed the names of the installed packs; null = unknown
+ * @returns {string[]}
+ * @ai.hint pure
+ */
+function fittedSkills(kind, installed) {
+    const wanted = wordpressSkillNames(kind);
+    if (!Array.isArray(installed)) return wanted;
+    const set = new Set(installed.map((name) => String(name ?? '')));
+    return wanted.filter((name) => set.has(name));
 }
