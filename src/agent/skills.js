@@ -93,6 +93,14 @@ export function skillsDirectory(config = null) {
 
 /**
  * The standard Agent Skills directories, in precedence order.
+ *
+ * The house reads the layouts of the family of the agents:
+ *
+ * - `.agents/skills` — the layout of OpenCode (and of Codex, Cursor and the others);
+ * - `skills` — the layout of OpenClaw, in the project itself;
+ * - `~/.agents/skills` — the global layout of the same agents;
+ * - `~/.openclaw/skills` — the global layout of OpenClaw.
+ *
  * @param {string} root
  * @param {{ env?: object, extraDirs?: string[] }} [options]
  * @returns {string[]}
@@ -103,11 +111,13 @@ export function skillDirectories(root, { env = process.env, extraDirs = [] } = {
     const home = env.HOME || env.USERPROFILE || '';
     return [
         path.join(root, '.agents', 'skills'),
+        path.join(root, 'skills'),
         path.join(root, '.koda', 'skills'),
         path.join(root, '.claude', 'skills'),
         path.join(root, '.rules', 'skills'),
         ...(Array.isArray(extraDirs) ? extraDirs.filter(Boolean) : []),
         path.join(home, '.agents', 'skills'),
+        path.join(home, '.openclaw', 'skills'),
     ];
 }
 
@@ -149,7 +159,10 @@ async function discoverInDir(dir) {
     const skills = [];
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+        // A link is a folder too: the installer of the family of the agents links the
+        // packs to the folders of the agents, and a link that is not a folder is a pack
+        // that nobody sees.
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
         const file = path.join(dir, entry.name, 'SKILL.md');
         const head = await readHead(file);
         if (head === null) continue;

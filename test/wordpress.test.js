@@ -137,8 +137,7 @@ test('the context of a role carries the card of the project', async () => {
   assert.match(context.text, /Theme Name: Coffee Shop/);
 });
 
-test('the standards of the kind are named by their own names', () => {
-  assert.ok(wordpressSkillNames('theme').includes('wp-block-themes'));
+test('the standards of the kind are named by their own names', () => {  assert.ok(wordpressSkillNames('theme').includes('wp-block-themes'));
   assert.ok(wordpressSkillNames('plugin').includes('wp-plugin-development'));
   assert.ok(wordpressSkillNames('block').includes('wp-block-development'));
   assert.deepEqual(wordpressSkillNames('node'), []);

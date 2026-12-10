@@ -43,7 +43,7 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
  * @param {number} [index]
  * @returns {{ name: string, transport: 'stdio'|'http', command: string|null, args: string[],
  *             env: object|null, cwd: string|null, url: string|null, token: string|null,
- *             enabled: boolean, timeoutMs: number }}
+ *             headers: object|null, enabled: boolean, timeoutMs: number }}
  * @exports
  * @ai.hint pure
  */
@@ -64,6 +64,11 @@ export function normalizeServer(entry, index = 0) {
         cwd: typeof entry.cwd === 'string' && entry.cwd.trim() ? entry.cwd.trim() : null,
         url,
         token: typeof entry.token === 'string' && entry.token.trim() ? entry.token.trim() : null,
+        // The headers of the server: an API key of a service, a name of a tenant. The
+        // token is the `Authorization` of them — the headers are the rest.
+        headers: entry.headers && typeof entry.headers === 'object' && !Array.isArray(entry.headers)
+            ? { ...entry.headers }
+            : null,
         enabled: entry.enabled !== false,
         timeoutMs: Number.isSafeInteger(entry.timeoutMs) && entry.timeoutMs > 0 ? entry.timeoutMs : 60_000,
     };
@@ -137,7 +142,12 @@ export async function connectServer(entry, { index = 0, protocolVersion = undefi
         transport = child.transport;
         closeProcess = () => child.close();
     } else {
-        transport = createHttpTransport({ url: server.url, token: server.token, timeoutMs: server.timeoutMs });
+        transport = createHttpTransport({
+            url: server.url,
+            token: server.token,
+            headers: server.headers ?? {},
+            timeoutMs: server.timeoutMs,
+        });
     }
     const client = createMcpClient({ transport, ...(protocolVersion ? { protocolVersion } : {}) });
     try {
