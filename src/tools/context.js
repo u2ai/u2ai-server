@@ -506,6 +506,10 @@ export function formatWorkspace(card) {
         lines.push('', 'The standards of this project are in the skills. Read them with `read_skill` before the work:');
         for (const name of card.wordpressSkills) lines.push(`- ${name}`);
     }
+    if (card.folders?.length) {
+        lines.push('', 'The folders of the project:');
+        for (const name of card.folders) lines.push(`- ${name}`);
+    }
     if (card.configFile && card.configText) lines.push('', `${card.configFile}:`, clipMiddle(card.configText, CONTEXT_CAP));
     lines.push('', 'Aliases:');
     let aliases = 0;
@@ -630,13 +634,15 @@ async function wordPressCard(root, detection, composer) {
     const notes = [];
     const files = [];
     const header = {};
+    const dir = detection.dir ?? '';
+    const prefix = dir ? `${dir}/` : '';
 
     // The header: the theme reads it from `style.css`, the plugin from its own file.
     const headerFile = detection.kind === 'theme'
         ? 'style.css'
         : detection.files.find((name) => name.endsWith('.php'));
     if (headerFile) {
-        const head = await readTextFile(root, headerFile);
+        const head = await readTextFile(root, `${prefix}${headerFile}`);
         if (head) {
             const parsed = parseHeader(head.text);
             for (const key of ['Theme Name', 'Plugin Name', 'Version', 'Requires at least', 'Requires PHP', 'Text Domain', 'License']) {
@@ -644,24 +650,108 @@ async function wordPressCard(root, detection, composer) {
             }
         }
     }
+    if (dir) {
+        notes.push(`The ${detection.kind} of the project is in the folder "${dir}".`);
+    }
     if (header['Requires PHP']) notes.push(`The project needs PHP ${header['Requires PHP']}.`);
     if (header['Text Domain']) notes.push(`The text domain of the project is "${header['Text Domain']}".`);
     if (header['Requires at least']) notes.push(`The project needs WordPress ${header['Requires at least']} or newer.`);
     if (composer?.require?.php) notes.push(`composer.json asks for PHP ${composer.require.php}.`);
 
     for (const name of detection.files) {
-        files.push({ path: name, role: 'read', reason: 'a file of the project of WordPress' });
+        files.push({ path: `${prefix}${name}`, role: 'read', reason: 'a file of the project of WordPress' });
     }
     // The templates of the root of a theme: they are the files the work touches.
-    const names = await readdir(root, { withFileTypes: true }).catch(() => []);
+    const names = await readdir(path.join(root, ...(dir ? dir.split('/') : [])), { withFileTypes: true }).catch(() => []);
     for (const entry of names) {
         if (!entry.isFile() || !entry.name.endsWith('.php')) continue;
-        if (files.some((file) => file.path === entry.name)) continue;
+        const rel = `${prefix}${entry.name}`;
+        if (files.some((file) => file.path === rel)) continue;
         if (files.length >= 24) break;
-        files.push({ path: entry.name, role: 'read', reason: 'a template of the theme' });
+        files.push({ path: rel, role: 'read', reason: 'a template of the theme' });
+    }
+
+    // The documents of the root: the design of the project lives in them, and the model
+    // has to read them before it writes a line. A link counts as a document too — `DESIGN.md`
+    // is very often a link to the file of the design.
+    const docs = await rootDocuments(root);
+    for (const doc of docs) {
+        if (files.some((file) => file.path === doc)) continue;
+        files.push({ path: doc, role: 'read', reason: 'a document of the project' });
+    }
+    if (docs.length) {
+        notes.push(`The documents of the project: ${docs.join(', ')}. Read them before the work.`);
     }
 
     return { notes, files, header };
+}
+
+/**
+ * The documents of the root of the project: the files that tell the model what the
+ * project is.
+ *
+ * A link is a document as well: the design of a project is very often `DESIGN.md` — a link
+ * to the file of the design, so that the name stays the same in every place.
+ *
+ * @param {string} root
+ * @returns {Promise<string[]>}
+ * @ai.hint io
+ */
+async function rootDocuments(root) {
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    return entries
+        .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && /\.(md|mdx|txt|rst)$/i.test(entry.name))
+        .map((entry) => entry.name);
+}
+
+/**
+ * The card of a project that is neither a package of npm nor a frontend.
+ *
+ * The card is never empty. A project of PHP, a project of a design, a project of anything
+ * has files — and the model has to see **what** they are before it asks what the task is.
+ *
+ * The files of the root come first, and the docs among them come before the rest: the
+ * design of the project is in its `DESIGN.md`, and the model has to read it before it
+ * writes a line.
+ *
+ * @param {string} root
+ * @returns {Promise<{ notes: string[], files: object[], dirs: string[] }|null>}
+ * @ai.hint io
+ */
+async function genericCard(root) {
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    if (!entries.length) return null;
+    const notes = [];
+    const files = [];
+    const dirs = [];
+
+    const isDoc = (name) => /\.(md|mdx|txt|rst)$/i.test(name);
+    const isSource = (name) => /\.(php|js|mjs|cjs|ts|tsx|jsx|css|scss|less|html|py|rs|go|java|rb|sh|ps1|json|ya?ml)$/i.test(name);
+
+    for (const entry of entries) {
+        if (entry.isDirectory()) {
+            if (!entry.name.startsWith('.') && !entry.name.startsWith('node_modules')) { dirs.push(entry.name); }
+            continue;
+        }
+        if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+        if (files.length >= FILE_CAP) break;
+        const reason = isDoc(entry.name)
+            ? 'a document of the project'
+            : isSource(entry.name)
+                ? 'a source of the project'
+                : 'a file of the project';
+        files.push({ path: entry.name, role: 'read', reason });
+    }
+
+    const docs = files.filter((file) => isDoc(file.path)).map((file) => file.path);
+    if (docs.length) {
+        notes.push(`The documents of the project: ${docs.join(', ')}. Read them before the work.`);
+    }
+    if (dirs.length) {
+        notes.push(`The folders of the project: ${dirs.join(', ')}.`);
+    }
+    notes.push('The project has no manifest of npm: it is not a package of Node.js.');
+    return { notes, files, dirs };
 }
 
 /**
@@ -683,7 +773,28 @@ export async function scanWorkspace(root, { task = '', skills = null } = {}) {
     // WordPress: a theme, a plugin and a block have no manifest of npm, and the card of
     // the workspace must not be empty for them.
     const wordpress = await detectWordPress(root);
-    if (!packageFile && !tsconfigFile && !jsconfigFile && !indexFile && !wordpress) return null;
+    if (!packageFile && !tsconfigFile && !jsconfigFile && !indexFile && !wordpress) {
+        // The card is never empty: a project of PHP, a project of a design — anything has
+        // files, and the model has to see them before it asks what the task is.
+        const generic = await genericCard(root);
+        if (!generic) return null;
+        return {
+            kind: 'project',
+            packageText: null,
+            configFile: null,
+            configText: null,
+            paths: null,
+            baseUrl: null,
+            importMaps: [],
+            indexHtml: null,
+            files: generic.files,
+            notes: generic.notes,
+            composerText: null,
+            wordpressHeader: null,
+            wordpressSkills: [],
+            folders: generic.dirs,
+        };
+    }
 
     const notes = [];
     const pkg = packageFile ? parseJsonc(packageFile.text) : null;

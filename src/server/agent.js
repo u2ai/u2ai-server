@@ -36,6 +36,8 @@ import { resolveModelRef } from '@u2ai/shared/model-refs';
 import { buildSkillInstructions, discoverSkills, skillsDirectory } from '../agent/skills.js';
 import { collectRoleContext } from '../agent/context.js';
 import { createToolProxy } from '../client/proxy.js';
+import { threadMessages } from './thread.js';
+import { memoryNote } from '../tools/memory.js';
 import { SERVER_SUBAGENT_NAMES, subagentNote, createSubagentSpawner } from '../agent/subagent.js';
 import { VISION_INSTRUCTIONS } from '@u2ai/shared/vision';
 import { sniffType } from '@u2ai/shared/data-urls';
@@ -759,12 +761,15 @@ export function createServerAgent({
         const skillCatalogue = buildSkillInstructions(await discoverSkills(base, {
             extraDirs: skillsDirectory(config) ? [skillsDirectory(config)] : [],
         }));
-        const handOver = tools.includes('subagent') ? subagentNote(SERVER_SUBAGENT_NAMES) : '';
+        const handOver = tools.some((tool) => tool?.name === 'subagent') ? subagentNote(SERVER_SUBAGENT_NAMES) : '';
+        // The memory of the project: the decisions that were already made.
+        const memory = tools.some((tool) => tool?.name === 'call_ai_memory') ? memoryNote() : '';
         const system = [
             typeof request.instructions === 'string' && request.instructions.trim()
                 ? request.instructions
                 : RUN_INSTRUCTIONS,
             skillCatalogue,
+            memory,
             handOver,
         ].filter(Boolean).join('\n\n');
         const maxTurns = Number.isSafeInteger(request.maxTurns) && request.maxTurns > 0
@@ -910,9 +915,16 @@ export function createServerAgent({
         const wanted = typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
         // The conversation of the run is kept as it goes: the work may be continued from
         // the point where it stopped, and the model must see what it has already done.
-        const keep = (conversation) => {
+        //
+        // The **thread of the client** is kept as well: the questions of the user and the
+        // answers of the house. The next question of the user starts from it — and the
+        // agent does not ask again what was meant a minute ago.
+        const keep = (conversation, answer = '') => {
             if (run && Array.isArray(run.history)) {
                 run.history = conversation;
+            }
+            if (run?.ownerId && typeof hub?.keepThread === 'function') {
+                hub.keepThread(run.ownerId, threadMessages(conversation, answer));
             }
         };
         for (let turn = 1; turn <= maxTurns; turn += 1) {
@@ -926,7 +938,7 @@ export function createServerAgent({
                     usage: answer.usage ?? null,
                     model: answer.model ?? null,
                 });
-                keep(input);
+                keep(input, text);
                 return { text, turns: turn, limitReached: false };
             }
             for (const call of calls) {
@@ -965,7 +977,7 @@ export function createServerAgent({
             }
             // The conversation grows with every turn — and it is kept, so the run that
             // stops at the limit may be continued.
-            keep(input);
+            keep(input, text);
         }
         publish(run.id, { type: 'text.done', text });
         publish(run.id, { type: 'warning', message: `The limit of the turns is reached: ${maxTurns}.` });
@@ -1070,7 +1082,11 @@ export function createServerAgent({
         // The rule of the hand-over: when the run may hand work to a sub-agent, the model
         // is told when to do it.
         const handOver = ownNames.includes('subagent') ? subagentNote(SERVER_SUBAGENT_NAMES) : '';
-        const system = [baseSystem, skillCatalogue, handOver].filter(Boolean).join('\n\n');
+        // The memory of the project: the decisions that were already made. The model is
+        // told about it only when the tool is there — a note about a tool that is not
+        // published is a lie.
+        const memory = ownNames.includes('call_ai_memory') ? memoryNote() : '';
+        const system = [baseSystem, skillCatalogue, memory, handOver].filter(Boolean).join('\n\n');
         const maxTurns = Number.isSafeInteger(frame?.maxTurns) && frame.maxTurns > 0
             ? frame.maxTurns
             : (config?.limits?.maxTurns ?? 24);
@@ -1107,6 +1123,13 @@ export function createServerAgent({
                 const carried = continues && typeof hub?.historyOf === 'function'
                     ? hub.historyOf(continues)
                     : null;
+                // **The thread of the client.** The second question of the user finds an
+                // agent that knows nothing about the first — the run begins from nothing,
+                // and the model asks again what exactly was meant. The thread is the
+                // memory: the questions of the client and the answers of the house.
+                const thread = !carried && typeof hub?.threadOf === 'function'
+                    ? hub.threadOf(run.ownerId)
+                    : [];
                 // **The card of the project.** The agent of the editor works in a project
                 // it has not seen: the card tells it what the project is (the kind of it,
                 // the manifest, the files of the entry, the header of the theme or of the
@@ -1120,7 +1143,12 @@ export function createServerAgent({
                 }
                 const input = Array.isArray(carried) && carried.length
                     ? [...carried, { role: 'user', content }]
-                    : [{ role: 'user', content }];
+                    : [
+                        ...(Array.isArray(thread) && thread.length
+                            ? thread.map((item) => ({ role: item.role, content: [textPart(item.text)] }))
+                            : []),
+                        { role: 'user', content },
+                    ];
                 // The run may be **resumed**: the connection of the editor dropped
                 // while the work was going on, and the run waited for it. The loop
                 // continues from the point where it stopped — with the conversation

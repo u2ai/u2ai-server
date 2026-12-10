@@ -9,10 +9,54 @@
  *
  * @depends nothing
  * @usedBy client/http
- * @exports createFetchTransport
+ * @exports createFetchTransport, parseHttpAnswer
  * @ai.tags mcp, client, http
  * @ai.hint io
+ * @changed 2026-12-10 The transport asks for the stream of events too, and reads it: сервер
+ *                       WordPress отвечает потоком.
  */
+
+/**
+ * The answer of the transport of MCP over HTTP.
+ *
+ * The transport of the **Streamable HTTP** may answer with a stream of events: the JSON of
+ * the message is in the `data:` of the frame, and the frame carries the id of the message
+ * it answers. A server that answers with the plain JSON is answered as it is.
+ *
+ * @param {string} text the body of the answer
+ * @param {string} contentType the type of the answer
+ * @param {number|string|null} id the id of the message that is answered
+ * @returns {object|object[]|null}
+ * @exports
+ * @ai.hint pure
+ */
+export function parseHttpAnswer(text, contentType = '', id = null) {
+    const body = String(text ?? '');
+    if (!body.trim()) { return null; }
+    const streamed = /text\/event-stream/i.test(String(contentType ?? '')) || /^\s*(?:event|id|data):/m.test(body);
+    if (!streamed) {
+        try {
+            return JSON.parse(body);
+        } catch {
+            return null;
+        }
+    }
+    const frames = [];
+    for (const line of body.split(/\r?\n/)) {
+        if (!line.startsWith('data:')) { continue; }
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') { continue; }
+        try {
+            frames.push(JSON.parse(data));
+        } catch { /* a frame that is not JSON is not an answer */ }
+    }
+    if (!frames.length) { return null; }
+    if (id != null) {
+        const found = frames.find((item) => item?.id === id);
+        if (found) { return found; }
+    }
+    return frames[frames.length - 1] ?? null;
+}
 
 /**
  * Create the transport over HTTP.
@@ -29,12 +73,20 @@ export function createFetchTransport({ url, token = null, headers = {}, timeoutM
 
     /**
      * The headers of a request.
+     *
+     * The `Accept` carries **both** the types of the transport of the Streamable HTTP: the
+     * server of WordPress (the adapter and the Easy MCP AI) answers a stream of events, and
+     * a request that asks for the JSON alone is refused by it.
      * @returns {object}
      * @ai.hint pure
      */
     const requestHeaders = () => {
-        const out = { 'Content-Type': 'application/json', Accept: 'application/json', ...headers };
-        if (token) out.Authorization = `Bearer ${token}`;
+        const out = {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            ...headers,
+        };
+        if (token) { out.Authorization = `Bearer ${token}`; }
         return out;
     };
 
@@ -60,12 +112,12 @@ export function createFetchTransport({ url, token = null, headers = {}, timeoutM
                 let message = `The MCP server answered ${answer.status}.`;
                 try {
                     const parsed = JSON.parse(text);
-                    if (parsed?.error?.message) message = parsed.error.message;
+                    if (parsed?.error?.message) { message = parsed.error.message; }
                 } catch { /* the body is not JSON */ }
                 throw new Error(message);
             }
-            if (!text.trim()) return null;
-            const parsed = JSON.parse(text);
+            const parsed = parseHttpAnswer(text, answer.headers?.get?.('content-type') ?? '', message?.id ?? null);
+            if (!parsed) { return null; }
             if (Array.isArray(parsed)) {
                 return parsed.find((item) => item?.id === message?.id) ?? parsed[0] ?? null;
             }

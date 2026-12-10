@@ -306,6 +306,22 @@ export function validateConfig(config) {
     if (!Number.isSafeInteger(c.browser.viewport[key]) || c.browser.viewport[key] < 100) fail(`browser.viewport.${key}: целое от 100`);
   }
 
+  if (!isRecord(c.memory)) fail('memory должен быть объектом');
+  for (const key of Object.keys(c.memory)) {
+    if (!(key in defaults.memory)) fail(`memory.${key}: неизвестное поле (допустимо: ${Object.keys(defaults.memory).join(', ')})`);
+  }
+  if (!isRecord(c.memory.program)) fail('memory.program должен быть объектом');
+  for (const key of Object.keys(c.memory.program)) {
+    if (!(key in defaults.memory.program)) fail(`memory.program.${key}: неизвестное поле (допустимо: ${Object.keys(defaults.memory.program).join(', ')})`);
+  }
+  if (typeof c.memory.program.enabled !== 'boolean') fail('memory.program.enabled: true | false');
+  if (typeof c.memory.program.command !== 'string' || !c.memory.program.command.trim()) {
+    fail('memory.program.command: непустая строка');
+  }
+  if (!Number.isSafeInteger(c.memory.program.timeoutMs) || c.memory.program.timeoutMs < 1000) {
+    fail('memory.program.timeoutMs: целое от 1000');
+  }
+
   if (!isRecord(c.server)) fail('server должен быть объектом');
   for (const key of Object.keys(c.server)) if (!(key in defaults.server)) fail(`server.${key}: неизвестное поле`);
   if (typeof c.server.host !== 'string' || !c.server.host.trim()) fail('server.host: непустая строка');

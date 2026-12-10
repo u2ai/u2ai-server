@@ -150,6 +150,8 @@ export const defaults = {
     code_mode: true,
     /** The eye of the service: shoot the page of the working directory. */
     browser: true,
+    /** Ask the long-term memory of the project. */
+    memory: true,
     /** Make pictures with the `ai-image` CLI of the house. */
     images: true,
     /** Let the tools write; when false the service is read-only. */
@@ -175,6 +177,24 @@ export const defaults = {
     timeoutMs: 45_000,
     /** The frame of the picture of the page: the width and the height in pixels. */
     viewport: { width: 1440, height: 900 },
+  },
+
+  // --- memory ----------------------------------------------------------------
+  /**
+   * The long-term memory of the project: the external program `ai-memory`.
+   *
+   * The memory holds what the project has already decided — the rules of it, the decisions
+   * and the open questions. The program is asked through the tool `call_ai_memory`.
+   */
+  memory: {
+    program: {
+      /** The switch of the program of the memory: false means the tool answers "off". */
+      enabled: true,
+      /** The name of the program of the memory. */
+      command: 'ai-memory',
+      /** How long one call of the memory may take, in milliseconds. */
+      timeoutMs: 60_000,
+    },
   },
 
   // --- server ---------------------------------------------------------------
@@ -319,6 +339,12 @@ export function defaultConfigText() {
       transport: defaults.mcp.transport,
     },
     mcpServers: structuredClone(defaults.mcpServers),
+    memory: {
+      program: {
+        enabled: defaults.memory.program.enabled,
+        command: defaults.memory.program.command,
+      },
+    },
   };
   return `${JSON.stringify(starter, null, 2)}\n`;
 }

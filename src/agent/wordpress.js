@@ -130,6 +130,108 @@ async function namesOf(root, rel) {
 }
 
 /**
+ * The names of the **folders** of a folder.
+ *
+ * The theme of a repository lives in a folder of its own, and the folder is where the
+ * answer is looked for.
+ * @param {string} root
+ * @returns {Promise<string[]>}
+ * @ai.hint io
+ */
+async function folderNamesOf(root) {
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    return entries
+        .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+        .map((entry) => entry.name);
+}
+
+/**
+ * What this folder is, in the terms of WordPress.
+ * @param {string} base the root of the run
+ * @param {string} rel the folder, relative to the root ('' — the root itself)
+ * @returns {Promise<{ kind: string, files: string[] }|null>}
+ * @ai.hint io
+ */
+async function detectAt(base, rel) {
+    const folder = rel ? `${base}/${rel}` : base;
+    const names = await namesOf(base, rel);
+    if (!names.length) return null;
+
+    // The core of a site: `wp-includes` beside the entry of WordPress.
+    if (names.includes('wp-includes') && (names.includes('wp-load.php') || names.includes('wp-settings.php'))) {
+        return { kind: 'site', files: ['wp-includes'] };
+    }
+    // A site: the folder of the content is the marker of a WordPress that is installed.
+    if (names.includes('wp-content')) {
+        return { kind: 'site', files: ['wp-content'] };
+    }
+
+    // A block: the contract of the block is a file of its own.
+    if (names.includes('block.json')) {
+        return { kind: 'block', files: ['block.json'] };
+    }
+
+    // A theme: the header of the theme lives in `style.css`.
+    if (names.includes('style.css')) {
+        const head = await readHead(folder, 'style.css');
+        if (head && isThemeHeader(head)) {
+            const files = ['style.css'];
+            for (const name of ['functions.php', 'theme.json', 'templates', 'parts']) {
+                if (names.includes(name)) files.push(name);
+            }
+            return { kind: 'theme', files };
+        }
+    }
+
+    // A plugin: the header of the plugin lives in the PHP file of the root.
+    const phpFiles = names.filter((name) => name.endsWith('.php') && !name.startsWith('.')).slice(0, MAX_PLUGIN_FILES);
+    for (const name of phpFiles) {
+        const head = await readHead(folder, name);
+        if (head && isPluginHeader(head)) {
+            const files = [name];
+            for (const other of ['readme.txt', 'composer.json', 'includes', 'assets', 'block.json']) {
+                if (names.includes(other)) files.push(other);
+            }
+            return { kind: 'plugin', files };
+        }
+    }
+
+    return null;
+}
+
+/**
+ * What this project is, in the terms of WordPress.
+ *
+ * The answer is `null` for a folder that is not a project of WordPress — and that is the
+ * common answer. The check is cheap: the names of the files answer most of the time, and
+ * a file is read only when the names do not.
+ *
+ * **The theme is often in a folder of its own.** The repository of a theme holds the theme
+ * in a subfolder (`making-software/`, `theme/`, `wp-content/themes/x/`), and the root of
+ * the repository holds the design, the tools and the previews. So the folders of the root
+ * are looked at as well — and the answer names the folder of the theme, because the model
+ * has to know where the theme lives.
+ *
+ * @param {string} root the root of the run
+ * @returns {Promise<{ kind: string, files: string[], dir: string }|null>}
+ * @exports
+ * @ai.hint io
+ */
+export async function detectWordPress(root) {
+    const base = String(root ?? '').replace(/[\\/]+$/, '');
+    if (!base) return null;
+
+    const own = await detectAt(base, '');
+    if (own) return { ...own, dir: '' };
+
+    for (const name of await folderNamesOf(base)) {
+        const found = await detectAt(base, name);
+        if (found) return { ...found, dir: name };
+    }
+    return null;
+}
+
+/**
  * The header of a file of WordPress: the pairs of the comment at the top.
  *
  * The header is a list of `Key: value` lines, and the keys are the ones WordPress reads:
@@ -153,63 +255,3 @@ export function parseHeader(text) {
     return out;
 }
 
-/**
- * What this folder is, in the terms of WordPress.
- *
- * The answer is `null` for a folder that is not a project of WordPress — and that is the
- * common answer. The check is cheap: the names of the files answer most of the time, and
- * a file is read only when the names do not.
- *
- * @param {string} root the root of the run
- * @returns {Promise<{ kind: string, files: string[] }|null>}
- * @exports
- * @ai.hint io
- */
-export async function detectWordPress(root) {
-    const base = String(root ?? '').replace(/[\\/]+$/, '');
-    if (!base) return null;
-
-    const names = await namesOf(base, '.');
-    if (!names.length) return null;
-
-    // The core of a site: `wp-includes` beside the entry of WordPress.
-    if (names.includes('wp-includes') && (names.includes('wp-load.php') || names.includes('wp-settings.php'))) {
-        return { kind: 'site', files: ['wp-includes'] };
-    }
-    // A site: the folder of the content is the marker of a WordPress that is installed.
-    if (names.includes('wp-content')) {
-        return { kind: 'site', files: ['wp-content'] };
-    }
-
-    // A block: the contract of the block is a file of its own.
-    if (names.includes('block.json')) {
-        return { kind: 'block', files: ['block.json'] };
-    }
-
-    // A theme: the header of the theme lives in `style.css`.
-    if (names.includes('style.css')) {
-        const head = await readHead(base, 'style.css');
-        if (head && isThemeHeader(head)) {
-            const files = ['style.css'];
-            for (const name of ['functions.php', 'theme.json', 'templates', 'parts']) {
-                if (names.includes(name)) files.push(name);
-            }
-            return { kind: 'theme', files };
-        }
-    }
-
-    // A plugin: the header of the plugin lives in the PHP file of the root.
-    const phpFiles = names.filter((name) => name.endsWith('.php') && !name.startsWith('.')).slice(0, MAX_PLUGIN_FILES);
-    for (const name of phpFiles) {
-        const head = await readHead(base, name);
-        if (head && isPluginHeader(head)) {
-            const files = [name];
-            for (const other of ['readme.txt', 'composer.json', 'includes', 'assets', 'block.json']) {
-                if (names.includes(other)) files.push(other);
-            }
-            return { kind: 'plugin', files };
-        }
-    }
-
-    return null;
-}

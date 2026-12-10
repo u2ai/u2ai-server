@@ -33,6 +33,7 @@ import { randomUUID } from 'node:crypto';
 import { COMMANDS, FRAME_TYPES, DECISIONS, PROTOCOL_VERSION, TOOL_REQUEST_TIMEOUT_MS, CLIENT_TOOL_SEPARATOR } from '../shared/protocol.js';
 import { validateFrame, validateStart, decodeFrame } from '../shared/decoder.js';
 import { executeToolRequest } from '../tools/tools.js';
+import { createThreadStore } from './thread.js';
 import {
     errorFrame,
     encodeFrame,
@@ -257,6 +258,34 @@ export function createHub({
 
     /** How many stopped runs the hub keeps. */
     const STOPPED_LIMIT = 32;
+
+    /**
+     * The thread of every client: the questions it asked and the answers it got.
+     *
+     * The run of the panel begins from nothing — and the second question of the user finds
+     * an agent that knows nothing about the first. The thread is the memory of the client:
+     * the next run starts from the words of the last one.
+     */
+    const threads = createThreadStore();
+
+    /**
+     * The thread of a client.
+     * @param {string} ownerId
+     * @returns {Array<{ role: string, text: string }>}
+     */
+    function threadOf(ownerId) {
+        return threads.get(ownerId);
+    }
+
+    /**
+     * Put the thread of a client.
+     * @param {string} ownerId
+     * @param {Array<{ role: string, text: string }>} messages
+     * @returns {void}
+     */
+    function keepThread(ownerId, messages) {
+        threads.set(ownerId, messages);
+    }
 
     /**
      * End a run and release everything that waits for it.
@@ -1075,6 +1104,8 @@ export function createHub({
         callClientTool,
         historyOf,
         keepHistory,
+        threadOf,
+        keepThread,
         waitInput,
         finish,
         /**

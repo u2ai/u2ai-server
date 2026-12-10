@@ -230,11 +230,13 @@ test('the attachments of the client travel with the question', async () => {
     const image = content.find((part) => part.type === 'input_image');
     assert.ok(image, 'the picture must travel as an image');
     assert.match(image.image_url, /^data:image\/png;base64,/);
-    // The text goes as text.
+    // The text goes as text. The question carries the attachments **and** the card of the
+    // project — the model has to see both.
     const text = content.filter((part) => part.type === 'input_text');
-    assert.equal(text.length, 2);
-    assert.match(text[1].text, /notes\.md/);
-    assert.match(text[1].text, /# hello/);
+    assert.ok(text.length >= 2, 'the question and the attachment travel as text');
+    const said = text.map((part) => part.text).join('\n');
+    assert.match(said, /notes\.md/);
+    assert.match(said, /# hello/);
 });
 
 test('the tools of the run go through the hub', async () => {

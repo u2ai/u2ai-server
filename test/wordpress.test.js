@@ -143,3 +143,43 @@ test('the standards of the kind are named by their own names', () => {
   assert.ok(wordpressSkillNames('block').includes('wp-block-development'));
   assert.deepEqual(wordpressSkillNames('node'), []);
 });
+
+test('the theme is found in a folder of its own', async () => {
+  const root = await tempProject();
+  const theme = path.join(root, 'making-software');
+  await mkdir(theme, { recursive: true });
+  await writeFile(
+    path.join(theme, 'style.css'),
+    '/*\nTheme Name: Making Software\nVersion: 1.0.0\nRequires at least: 7.2\nText Domain: making-software\n*/\n',
+    'utf8',
+  );
+  await writeFile(path.join(theme, 'functions.php'), '<?php\n', 'utf8');
+  await writeFile(path.join(root, 'DESIGN.md'), '# The design\n', 'utf8');
+
+  const found = await detectWordPress(root);
+  assert.equal(found?.kind, 'theme');
+  assert.equal(found?.dir, 'making-software');
+
+  // The card names the folder of the theme and the design of the project.
+  const card = await scanWorkspace(root, {});
+  assert.equal(card.kind, 'wordpress-theme');
+  assert.equal(card.wordpressHeader['Theme Name'], 'Making Software');
+  assert.ok(card.files.some((file) => file.path === 'making-software/style.css'));
+  assert.ok(card.files.some((file) => file.path === 'DESIGN.md'), 'the design of the project is named');
+  const text = formatWorkspace(card);
+  assert.match(text, /the folder "making-software"/);
+  assert.match(text, /DESIGN\.md/);
+});
+
+test('the card is never empty for a project without a manifest', async () => {
+  const root = await tempProject();
+  await writeFile(path.join(root, 'index.php'), '<?php\n', 'utf8');
+  await writeFile(path.join(root, 'notes.md'), '# The notes\n', 'utf8');
+
+  const card = await scanWorkspace(root, {});
+  assert.ok(card, 'the card of a project is never empty');
+  assert.equal(card.kind, 'project');
+  assert.ok(card.files.some((file) => file.path === 'notes.md'));
+  const text = formatWorkspace(card);
+  assert.match(text, /The documents of the project: notes\.md/);
+});

@@ -32,8 +32,7 @@ function enginePage() {
     </ol></body></html>`;
 }
 
-test('the address of the engine is unwrapped', () => {
-    assert.equal(realUrl(wrapped('https://github.com/WordPress/agent-skills')), 'https://github.com/WordPress/agent-skills');
+test('the address of the engine is unwrapped', () => {    assert.equal(realUrl(wrapped('https://github.com/WordPress/agent-skills')), 'https://github.com/WordPress/agent-skills');
     assert.equal(realUrl('https://example.com/page'), 'https://example.com/page');
     assert.equal(realUrl('//example.com/page'), 'https://example.com/page');
 });
