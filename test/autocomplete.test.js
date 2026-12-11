@@ -284,7 +284,7 @@ test('the answer of the completion is capped and the reasoning is off', async ()
   });
   // The cap keeps a model from writing a whole file into the ghost text — and paying for
   // it. The reasoning is billed as the answer, so it is off.
-  assert.equal(calls[0].maxOutputTokens, 256);
+  assert.equal(calls[0].maxOutputTokens, 1024);
   assert.equal(calls[0].effort, 'none');
 });
 

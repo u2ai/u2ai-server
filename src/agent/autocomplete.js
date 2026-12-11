@@ -37,10 +37,16 @@ export const MAX_LINE_BYTES = 512 * 1024;
  *
  * A completion is an insertion of a few characters, and the model is paid for every token
  * it writes — the reasoning included. Without a cap a model that "thinks" about a line for
- * a thousand tokens bills a thousand tokens for a ghost text nobody may accept. The cap is
- * the config's (`completion.maxOutputTokens`), and this is its default.
+ * a thousand tokens bills a thousand tokens for a ghost text nobody may accept.
+ *
+ * **The cap does not cut the answer in half.** An insertion that stops in the middle of a
+ * line is worse than no insertion at all: the user sees a broken fragment and never accepts
+ * it. So the house asks for the whole line it expects (`completion.maxOutputTokens`) and
+ * throws the answer away when the cap cut it.
+ *
+ * The cap is the config's, and this is its default.
  */
-export const DEFAULT_COMPLETION_MAX_OUTPUT_TOKENS = 256;
+export const DEFAULT_COMPLETION_MAX_OUTPUT_TOKENS = 1024;
 
 /** The effort of the completion when the config says nothing: the reasoning is off. */
 export const DEFAULT_COMPLETION_EFFORT = 'none';
@@ -420,18 +426,25 @@ export function fitInsertion(insertion, beforeCursor, afterCursor) {
 /**
  * Whether the question is worth the money.
  *
- * A completion is asked on every pause of the typing, and an empty line under two empty
- * lines is a place where the model invents something nobody asked for. The house does not
- * pay for that: the answer is empty and no request goes out.
+ * A completion is asked on every pause of the typing, and a place where there is nothing
+ * to continue is a place where the model invents something nobody asked for. The house does
+ * not pay for that: the answer is empty and no request goes out.
+ *
+ * The cursor must stand **after** something: after a letter, a bracket, a quote, a dot or a
+ * space. A cursor at the very start of a line under blank lines is not a place where
+ * anything can be completed.
+ *
  * @param {object} context the answer of `buildCompletionContext`
  * @returns {boolean}
  * @ai.hint pure
  */
 function worthAsking(context) {
-    if (String(context?.beforeCursor ?? '').trim()) return true;
+    const before = String(context?.beforeCursor ?? '');
+    if (before.trim()) return true;
+    // A new line under code is a place where a completion is expected — the closing brace,
+    // the next statement. Only a place with nothing above it is not asked about.
     const rows = String(context?.focus ?? '').split('\n');
     const at = Number(context?.cursorLine ?? 0) - Number(context?.startLine ?? 0);
-    // The two lines above the cursor: something to continue means something to ask about.
     for (let index = at - 1; index >= 0 && index >= at - 2; index -= 1) {
         if (String(rows[index] ?? '').trim()) return true;
     }
@@ -524,6 +537,12 @@ export async function completeAtCursor({ client, config = null, frame = {}, sign
         raw = await ask(fallbackEffort);
     }
     const parsed = parseResponse(raw);
+    // The answer was cut by the cap: a half-written insertion is worse than nothing. The
+    // model wrote the whole line and the cap stopped it in the middle — the user sees a
+    // broken fragment, and accepts it never.
+    if (parsed.status === 'incomplete' || parsed.status === 'failed') {
+        return { id, text: '', context, raw, skipped: true };
+    }
     const insertion = fitInsertion(
         acceptInsertion(stripCompletion(parsed.text)),
         context.beforeCursor,

@@ -1268,26 +1268,43 @@ export function attachCompletionSocket(connection, { onComplete } = {}) {
     };
 
     connection.on('message', (text) => {
-        const answer = decodeFrame(text);
-        if (!answer.ok) {
-            send(errorFrame(answer.code, answer.message));
+        // **The frames of this socket are read as they are.** The decoder of the bus checks
+        // the frames of a client of the bus: `cancel` there stops a **run** and needs a
+        // `runId`. The `cancel` of the completion socket stops a **request of the ghost text**
+        // and carries the id of that request — so the shared decoder would refuse it.
+        let frame = null;
+        try {
+            const parsed = JSON.parse(String(text));
+            frame = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+        } catch { /* not JSON */ }
+        if (!frame || typeof frame.type !== 'string') {
+            send(errorFrame('bad_json', 'The frame must be a JSON object with a type.'));
             return;
         }
-        const frame = answer.frame;
+        // **Every answer carries the id of the request.** The editor waits for the answer of
+        // the id it sent: a frame without the id is a frame nobody is waiting for, and the
+        // request that asked hangs until the user types again. So the errors of this socket
+        // are answered with the id of the frame that caused them.
+        const id = typeof frame.id === 'string' ? frame.id : '';
+        const refuse = (code, message) => send({ ...errorFrame(code, message), id: id || null });
         if (frame.type === 'cancel') {
             // The editor typed on: the request goes away, and no answer comes back.
-            stop(typeof frame.id === 'string' ? frame.id : '');
+            stop(id);
             return;
         }
         if (frame.type !== 'complete') {
-            send(errorFrame('bad_request', 'The completion socket takes complete frames only.'));
+            refuse('bad_request', 'The completion socket takes complete frames only.');
+            return;
+        }
+        const checked = decodeFrame(text);
+        if (!checked.ok) {
+            refuse(checked.code, checked.message);
             return;
         }
         if (typeof onComplete !== 'function') {
-            send(errorFrame('not_ready', 'The completion bridge is not running yet.'));
+            refuse('not_ready', 'The completion bridge is not running yet.');
             return;
         }
-        const id = typeof frame.id === 'string' ? frame.id : '';
         // A request with the same id replaces the one that is still on its way.
         if (id) stop(id);
         const controller = new AbortController();
@@ -1305,7 +1322,7 @@ export function attachCompletionSocket(connection, { onComplete } = {}) {
             .catch((error) => {
                 if (id) pending.delete(id);
                 if (controller.signal.aborted) return;
-                send(errorFrame('completion_failed', error?.message ?? 'The completion failed.'));
+                refuse('completion_failed', error?.message ?? 'The completion failed.');
             });
     });
 

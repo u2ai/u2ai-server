@@ -38,6 +38,7 @@ import { connectServers } from './client/proxy.js';
 import { acpProxyFromConnections } from '@u2ai/shared/acp-proxy';
 import { createClient } from '@u2ai/shared/openai-client';
 import { completeAtCursor } from './agent/autocomplete.js';
+import { createCompletionWorker } from './agent/completion-worker.js';
 import { discoverSkills, skillsDirectory } from './agent/skills.js';
 import { TOOL_NAMES, TOOL_SPECS, toolAllowed } from './tools/tools.js';
 import { normalizeServer, listServices, createToolProxy } from './client/proxy.js';
@@ -178,11 +179,19 @@ async function commandServe(opts, context = {}) {
         if (!clientPromise) clientPromise = createClient({ config, env: process.env });
         return clientPromise;
     };
+    // **The completion runs in a thread of its own.** A completion happens on every pause
+    // of the typing, and cutting the window, asking the model and cleaning the answer on
+    // the thread of the bus would stop the bus: no event, no frame, a frozen panel. The
+    // thread does that work apart, and the bus only forwards the frame and the text.
+    const completionThread = createCompletionWorker({ config, env: process.env });
     const onComplete = async (frame, options = {}) => {
-        const client = await completionClient();
         // The bridge may hand the signal of a cancellation: the user typed on, and the
         // answer of a text that is no longer there is not worth its price.
         const signal = options?.signal instanceof AbortSignal ? options.signal : null;
+        const fromThread = await completionThread.ask(frame, signal);
+        if (fromThread) return fromThread;
+        // No thread, or it did not answer: the bus does the work itself.
+        const client = await completionClient();
         const out = await completeAtCursor({ client, config, frame, signal });
         return { id: out.id, text: out.text };
     };
@@ -246,8 +255,11 @@ async function commandServe(opts, context = {}) {
 
     hub.shutdown();
     await handle.close();
-    // The proxy of the external MCP servers goes down with the server: a program of MCP
-    // that lives after the server is a program that nobody stops.
+    // The thread of the completion goes down with the server: it holds a client of the API
+    // and nothing else, and a thread that outlives the server keeps the process alive.
+    await completionThread.close();
+    // The proxy of the external MCP servers: the house lets the programs go — they are
+    // services of the machine, and the command `stop` ends them later.
     await agent.close?.();
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);

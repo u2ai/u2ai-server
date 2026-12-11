@@ -127,7 +127,7 @@ export function proxyToolDefinition(server, tool) {
  * @exports
  * @ai.hint io
  */
-export async function connectServer(entry, { index = 0, protocolVersion = undefined, env = null, onChild = null } = {}) {
+export async function connectServer(entry, { index = 0, protocolVersion = undefined, env = null, onChild = null, signal = null } = {}) {
     const server = normalizeServer(entry, index);
     let transport;
     let closeProcess = async () => { };
@@ -138,6 +138,7 @@ export async function connectServer(entry, { index = 0, protocolVersion = undefi
             env: server.env ? { ...process.env, ...server.env } : env,
             cwd: server.cwd,
             timeoutMs: server.timeoutMs,
+            signal,
         });
         // The child is known **before** the handshake: a server that never answers the
         // handshake is still a process, and the shutdown has to be able to stop it.
@@ -175,32 +176,68 @@ export async function connectServer(entry, { index = 0, protocolVersion = undefi
 }
 
 /**
+ * The time one server may take to answer the handshake.
+ *
+ * A server that is not there must not hold a run: the tools of the others are still there,
+ * and the run goes on without the ones of the broken server. The entry may name its own
+ * time (`timeoutMs`); this is the time of the handshake alone, when the entry names none.
+ */
+export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
+
+/**
  * Connect to every enabled server and collect the tools of them.
+ *
+ * **The servers are asked all at once.** They are programs of the machine: one of them may
+ * be started by `npx`, another may need a browser, and a third may be a site over the
+ * network. Asking them one after another makes a run wait for the slowest of them twice
+ * over — a server that is not there holds every run for a minute.
  *
  * A server that does not come up does not stop the others: the answer says which servers
  * failed and why.
+ *
  * @param {object[]} entries the list of `mcp.json`
- * @param {{ protocolVersion?: string, env?: object|null }} [options]
+ * @param {{ protocolVersion?: string, env?: object|null, onChild?: Function|null,
+ *           handshakeTimeoutMs?: number }} [options]
  * @returns {Promise<{ servers: object[], tools: object[], errors: { name: string, message: string }[] }>}
  * @exports
  * @ai.hint io
  */
-export async function connectServers(entries, { protocolVersion = undefined, env = null, onChild = null } = {}) {
+export async function connectServers(entries, {
+    protocolVersion = undefined,
+    env = null,
+    onChild = null,
+    handshakeTimeoutMs = DEFAULT_HANDSHAKE_TIMEOUT_MS,
+} = {}) {
     const list = Array.isArray(entries) ? entries : [];
+    const limit = Number.isSafeInteger(handshakeTimeoutMs) && handshakeTimeoutMs > 0
+        ? handshakeTimeoutMs
+        : DEFAULT_HANDSHAKE_TIMEOUT_MS;
+    const results = await Promise.allSettled(list.map(async (entry, index) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), limit);
+        timer.unref?.();
+        try {
+            return await connectServer(entry, { index, protocolVersion, env, onChild, signal: controller.signal });
+        } finally {
+            clearTimeout(timer);
+        }
+    }));
     const servers = [];
     const errors = [];
     const tools = [];
-    for (const [index, entry] of list.entries()) {
-        let server;
-        try {
-            server = await connectServer(entry, { index, protocolVersion, env, onChild });
-        } catch (error) {
-            const name = entry && typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : `server${index + 1}`;
-            errors.push({ name, message: error?.message ?? String(error) });
+    for (const [index, result] of results.entries()) {
+        if (result.status === 'fulfilled') {
+            servers.push(result.value);
+            for (const tool of result.value.tools) tools.push(proxyToolDefinition(result.value.name, tool));
             continue;
         }
-        servers.push(server);
-        for (const tool of server.tools) tools.push(proxyToolDefinition(server.name, tool));
+        const entry = list[index];
+        const name = entry && typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : `server${index + 1}`;
+        const reason = result.reason;
+        const message = reason?.name === 'AbortError'
+            ? `The server did not answer in ${limit} ms.`
+            : (reason?.message ?? String(reason));
+        errors.push({ name, message });
     }
     return {
         servers,

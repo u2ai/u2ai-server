@@ -37,6 +37,7 @@ export async function startNodeServer({
     cwd = null,
     timeoutMs = 60_000,
     onStderr = null,
+    signal = null,
 } = {}) {
     if (typeof command !== 'string' || !command.trim()) {
         throw new Error('The command of the MCP server is needed.');
@@ -120,7 +121,17 @@ export async function startNodeServer({
         onStderr?.(String(chunk));
     });
     child.once('error', (error) => failAll(error));
-    child.once('close', (code) => failAll(new Error(`The MCP server stopped (code ${code}).`)));
+    child.once('close', (code) => failAll(new Error(`The MCP server started and stopped (code ${code}).`)));
+
+    // **The handshake may be given up.** A program that starts and says nothing is a program
+    // that is not there: the caller stops waiting for it, and the run goes on without its
+    // tools. The program itself is not killed — it is a service of the machine.
+    const onAbort = () => {
+        const error = new Error('The handshake of the MCP server was given up.');
+        error.name = 'AbortError';
+        failAll(error);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     /**
      * Send a request and wait for its answer.

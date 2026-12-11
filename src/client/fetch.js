@@ -67,7 +67,7 @@ export function parseHttpAnswer(text, contentType = '', id = null) {
  * @exports
  * @ai.hint io
  */
-export function createFetchTransport({ url, token = null, headers = {}, timeoutMs = 60_000, fetchImpl = globalThis.fetch } = {}) {
+export function createFetchTransport({ url, token = null, headers = {}, timeoutMs = 60_000, signal = null, fetchImpl = globalThis.fetch } = {}) {
     if (typeof url !== 'string' || !url.trim()) throw new Error('The URL of the MCP server is needed.');
     if (typeof fetchImpl !== 'function') throw new Error('The global fetch of Node is needed.');
 
@@ -100,6 +100,10 @@ export function createFetchTransport({ url, token = null, headers = {}, timeoutM
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         timer.unref?.();
+        // The caller may stop the whole handshake: a server that is not there must not hold
+        // a run for a minute.
+        const stop = () => controller.abort();
+        signal?.addEventListener('abort', stop, { once: true });
         try {
             const answer = await fetchImpl(url, {
                 method: 'POST',
@@ -124,6 +128,7 @@ export function createFetchTransport({ url, token = null, headers = {}, timeoutM
             return parsed;
         } finally {
             clearTimeout(timer);
+            signal?.removeEventListener('abort', stop);
         }
     };
 

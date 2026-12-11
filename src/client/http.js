@@ -42,9 +42,9 @@ export function mcpUrl(record) {
  * @exports
  * @ai.hint io
  */
-export function createHttpTransport({ url = null, baseURL = null, record = null, token = null, headers = {}, timeoutMs = 60_000 } = {}) {
+export function createHttpTransport({ url = null, baseURL = null, record = null, token = null, headers = {}, timeoutMs = 60_000, signal = null } = {}) {
     const target = url ?? (record ? mcpUrl(record) : baseURL ? `${String(baseURL).replace(/\/$/, '')}/mcp` : null);
     if (!target) throw new Error('The URL of the MCP server is needed.');
     const key = token ?? (record && typeof record.token === 'string' ? record.token : null);
-    return createFetchTransport({ url: target, token: key, headers, timeoutMs });
+    return createFetchTransport({ url: target, token: key, headers, timeoutMs, signal });
 }

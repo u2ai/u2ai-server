@@ -246,9 +246,10 @@ export const defaults = {
      * The cap of the answer of one completion, in tokens.
      *
      * An insertion is a few characters. The cap keeps a model from writing a whole file
-     * into the ghost text — and pays for it.
+     * into the ghost text — and paying for it. An answer the cap cut in half is thrown away
+     * (see `completeAtCursor`), so the cap is the room for a whole line, not a budget.
      */
-    maxOutputTokens: 256,
+    maxOutputTokens: 1024,
     /** A document up to this size goes to the model whole, in bytes. */
     maxContextBytes: MAX_COMPLETION_CONTEXT_BYTES,
     /** The hard ceiling of the prompt of one completion, in bytes. */
