@@ -15,7 +15,9 @@
  * @usedBy server/serve, server/u2ai, cli
  * @exports COMPLETION_INSTRUCTIONS, MAX_LINE_BYTES, AutocompleteError,
  *          buildCompletionContext, completionPrompt, stripCompletion,
- *          stripDoubledClosers, acceptInsertion, fitInsertion, completeAtCursor
+ *          stripDoubledClosers, acceptInsertion, fitInsertion, completeAtCursor,
+ *          DEFAULT_COMPLETION_MAX_OUTPUT_TOKENS, DEFAULT_COMPLETION_EFFORT,
+ *          COMPLETION_CACHE_SIZE, resetCompletionCache
  * @ai.tags completion, autocomplete
  * @ai.hint io
  * @ai.hint legacy-0.2 The window, the prompt and the clean-up of the insertion are
@@ -25,9 +27,71 @@
 import { COMPLETION_WINDOWS, MAX_COMPLETION_CONTEXT_BYTES, MAX_COMPLETION_FRAME_BYTES } from '../shared/protocol.js';
 import { parseResponse } from '@u2ai/shared/openai-responses';
 import { resolveModelRef } from '@u2ai/shared/model-refs';
+import { getModelProfile, maxOutputFor, snapEffort } from '@u2ai/shared/model';
 
 /** A line over this size is not sent to the model: it is usually a blob, not code. */
 export const MAX_LINE_BYTES = 512 * 1024;
+
+/**
+ * The cap of the answer of one completion, in tokens.
+ *
+ * A completion is an insertion of a few characters, and the model is paid for every token
+ * it writes — the reasoning included. Without a cap a model that "thinks" about a line for
+ * a thousand tokens bills a thousand tokens for a ghost text nobody may accept. The cap is
+ * the config's (`completion.maxOutputTokens`), and this is its default.
+ */
+export const DEFAULT_COMPLETION_MAX_OUTPUT_TOKENS = 256;
+
+/** The effort of the completion when the config says nothing: the reasoning is off. */
+export const DEFAULT_COMPLETION_EFFORT = 'none';
+
+/** How many answers of the completion the house remembers. */
+export const COMPLETION_CACHE_SIZE = 32;
+
+/** The answers of the completion: the prompt is the key, the insertion is the value. */
+const completionCache = new Map();
+
+/**
+ * Forget the remembered answers of the completion.
+ * @returns {void}
+ * @exports
+ * @ai.hint pure
+ */
+export function resetCompletionCache() {
+    completionCache.clear();
+}
+
+/**
+ * The answer remembered for a question, or null.
+ * @param {string} key
+ * @returns {string|null}
+ * @ai.hint pure
+ */
+function cacheGet(key) {
+    const hit = completionCache.get(key);
+    if (hit === undefined) return null;
+    // The answer was used: it moves to the head of the queue.
+    completionCache.delete(key);
+    completionCache.set(key, hit);
+    return hit;
+}
+
+/**
+ * Remember the answer of a question.
+ * @param {string} key
+ * @param {string} value
+ * @returns {void}
+ * @ai.hint pure
+ */
+function cachePut(key, value) {
+    completionCache.delete(key);
+    completionCache.set(key, value);
+    while (completionCache.size > COMPLETION_CACHE_SIZE) {
+        const oldest = completionCache.keys().next().value;
+        if (oldest === undefined) break;
+        completionCache.delete(oldest);
+    }
+}
 
 /** The instructions of the completion: the model answers with the insertion and nothing else. */
 export const COMPLETION_INSTRUCTIONS = `You are a code completion engine, like an editor inline suggestion.
@@ -354,6 +418,27 @@ export function fitInsertion(insertion, beforeCursor, afterCursor) {
 }
 
 /**
+ * Whether the question is worth the money.
+ *
+ * A completion is asked on every pause of the typing, and an empty line under two empty
+ * lines is a place where the model invents something nobody asked for. The house does not
+ * pay for that: the answer is empty and no request goes out.
+ * @param {object} context the answer of `buildCompletionContext`
+ * @returns {boolean}
+ * @ai.hint pure
+ */
+function worthAsking(context) {
+    if (String(context?.beforeCursor ?? '').trim()) return true;
+    const rows = String(context?.focus ?? '').split('\n');
+    const at = Number(context?.cursorLine ?? 0) - Number(context?.startLine ?? 0);
+    // The two lines above the cursor: something to continue means something to ask about.
+    for (let index = at - 1; index >= 0 && index >= at - 2; index -= 1) {
+        if (String(rows[index] ?? '').trim()) return true;
+    }
+    return false;
+}
+
+/**
  * The completion of one frame of the editor.
  *
  * The frame holds the file and the cursor: `{ id, content, cursor: { line, character } }`.
@@ -361,40 +446,92 @@ export function fitInsertion(insertion, beforeCursor, afterCursor) {
  * the user wants for the ghost text, and the model of the completion of the house is
  * the model of the agent when the frame says nothing.
  *
+ * **The completion is the most expensive small thing the house does**: it is asked on
+ * every pause of the typing, so every token is paid for hundreds of times a day. Four
+ * things keep the bill small:
+ *
+ *   - the window is small (see `MAX_COMPLETION_CONTEXT_BYTES` and `COMPLETION_WINDOWS`);
+ *   - the answer is capped (`completion.maxOutputTokens`) — the reasoning included;
+ *   - the effort is off by default, and pulled to what the model really takes;
+ *   - the same question asked twice is answered from the memory of the house, for free.
+ *
  * @param {{ client: object, config?: object|null, frame: object, signal?: AbortSignal|null }} options
- * @returns {Promise<{ id: string|null, text: string, context: object, raw: object }>}
+ * @returns {Promise<{ id: string|null, text: string, context: object, raw: object|null, cached?: boolean, skipped?: boolean }>}
  * @exports
  * @ai.hint io
  */
 export async function completeAtCursor({ client, config = null, frame = {}, signal = null } = {}) {
     if (!client?.responses?.create) throw new Error('The completion needs an API client.');
+    const sizes = {};
+    if (Number.isSafeInteger(config?.completion?.maxContextBytes) && config.completion.maxContextBytes > 0) {
+        sizes.maxContextBytes = config.completion.maxContextBytes;
+    }
+    if (Number.isSafeInteger(config?.completion?.maxFrameBytes) && config.completion.maxFrameBytes > 0) {
+        sizes.maxFrameBytes = config.completion.maxFrameBytes;
+    }
     const context = buildCompletionContext({
         content: frame.content,
         cursor: frame.cursor,
         path: frame.path,
         language: frame.language,
+        ...sizes,
     });
+    const id = typeof frame.id === 'string' ? frame.id : null;
+    // Nothing to continue: the answer is empty, and no request goes out.
+    if (!worthAsking(context)) {
+        return { id, text: '', context, raw: null, skipped: true };
+    }
     // The model of the frame wins over the model of the house: the editor asks for the
     // model the user named, and the completion of the house is the model of the agent
     // when the frame says nothing.
     const asked = typeof frame.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
-    const raw = await client.responses.create({
-        model: resolveModelRef(asked ?? config?.completion?.model ?? config?.model ?? null, config, {
-            effort: config?.completion?.effort ?? 'low',
-        }),
+    const wantedEffort = config?.completion?.effort ?? DEFAULT_COMPLETION_EFFORT;
+    const model = resolveModelRef(asked ?? config?.completion?.model ?? config?.model ?? null, config, {
+        effort: wantedEffort,
+    });
+    // The effort the card of the model says it takes. The house asks for the cheapest one
+    // first — a host that refuses it and names the field loses the field of the reasoning
+    // altogether, which is even cheaper — and falls back to this one when the host refuses
+    // it without naming anything.
+    const fallbackEffort = snapEffort(wantedEffort, getModelProfile(model, config)) ?? wantedEffort;
+    // The same question was asked a moment ago: the house remembers the answer.
+    const key = `${model}\u0000${wantedEffort}\u0000${context.prompt}`;
+    const remembered = cacheGet(key);
+    if (remembered !== null) {
+        return { id, text: remembered, context, raw: null, cached: true };
+    }
+    const wanted = Number.isSafeInteger(config?.completion?.maxOutputTokens) && config.completion.maxOutputTokens > 0
+        ? config.completion.maxOutputTokens
+        : DEFAULT_COMPLETION_MAX_OUTPUT_TOKENS;
+    const ask = (effort) => client.responses.create({
+        model,
         instructions: COMPLETION_INSTRUCTIONS,
         input: context.prompt,
-        effort: config?.completion?.effort ?? 'low',
+        effort,
+        // The cap of the answer: an insertion is a few characters, and the reasoning is
+        // billed as the answer.
+        maxOutputTokens: maxOutputFor(model, config, wanted),
         signal,
     });
+    let raw;
+    try {
+        raw = await ask(wantedEffort);
+    } catch (error) {
+        // The host refused the cheapest effort and named nothing, so the client could not
+        // drop the field. A refusal is not billed: the house asks again with the effort the
+        // card of the model says it takes.
+        if (fallbackEffort === wantedEffort || signal?.aborted) throw error;
+        raw = await ask(fallbackEffort);
+    }
     const parsed = parseResponse(raw);
     const insertion = fitInsertion(
         acceptInsertion(stripCompletion(parsed.text)),
         context.beforeCursor,
         context.afterCursor,
     );
+    cachePut(key, insertion);
     return {
-        id: typeof frame.id === 'string' ? frame.id : null,
+        id,
         text: insertion,
         context,
         raw,

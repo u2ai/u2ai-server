@@ -46,6 +46,17 @@ export async function startNodeServer({
         env: childEnvironment(env ?? process.env),
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        // **The program of the MCP server lives in the background.**
+        //
+        // The server of the house starts the program, and the program is a **service**: a
+        // bridge of the memory, the Playground of WordPress, the tools of the browser. Such
+        // a program is not a child of the run — it is a program of the machine that lives
+        // as long as it is useful, and the run comes to it.
+        //
+        // So it is started **detached**: it has its own group of processes, it does not
+        // belong to the tree of the server, and it survives the server. The house speaks to
+        // it over the pipes while both live, and the house lets it go when the run ends.
+        detached: true,
     });
 
     const pending = new Map();
@@ -155,14 +166,23 @@ export async function startNodeServer({
     };
 
     return {
-        transport: { send, notify, close: () => { closed = true; child.kill(); } },
+        transport: {
+            send,
+            notify,
+            close: () => {
+                closed = true;
+                // The program lives in the background: the house lets it go — it closes the
+                // pipes and does not kill it. A service that the run used is a service of
+                // the machine, and the machine decides how long it lives.
+                try { child.stdin.end(); } catch { /* the pipe is closed */ }
+            },
+        },
         process: child,
         stderr: () => errors,
         async close() {
             closed = true;
             failAll(new Error('The MCP server is closed.'));
             try { child.stdin.end(); } catch { /* the pipe is closed */ }
-            child.kill();
         },
     };
 }

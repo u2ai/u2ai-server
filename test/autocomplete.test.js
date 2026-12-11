@@ -23,6 +23,7 @@ import {
   acceptInsertion,
   fitInsertion,
   completeAtCursor,
+  resetCompletionCache,
 } from '../src/agent/autocomplete.js';
 import { startServe } from '../src/server/serve.js';
 import { COMPLETION_WINDOWS, MAX_COMPLETION_CONTEXT_BYTES, MAX_COMPLETION_FRAME_BYTES } from '../src/shared/protocol.js';
@@ -148,10 +149,12 @@ test('a big document is cut to the lines around the cursor', () => {
     cursor: { line: 300, character: 0 },
   });
   assert.equal(context.truncated, true);
-  assert.equal(context.startLine, 100);
-  assert.deepEqual([...context.radius], [...COMPLETION_WINDOWS[0]]);
+  // The window is the first radius that fits into the ceiling of the frame, and the start
+  // is as many lines above the cursor as that radius says.
+  assert.equal(context.startLine, 300 - context.radius[0]);
   assert.ok(!context.focus.includes('line 0 '));
-  assert.match(context.focus, /line 100 /);
+  assert.match(context.focus, /line 300 /);
+  assert.ok(Buffer.byteLength(context.focus, 'utf8') <= MAX_COMPLETION_FRAME_BYTES);
 });
 
 test('the window shrinks when the frame does not fit', () => {
@@ -227,6 +230,7 @@ test('a planning paragraph is not an insertion', () => {
 });
 
 test('the completion asks the model and cleans the answer', async () => {
+  resetCompletionCache();
   const { client, calls } = fakeClient('```js\nconst b = 2;\n```');
   const out = await completeAtCursor({
     client,
@@ -246,6 +250,7 @@ test('the completion needs a client', async () => {
 });
 
 test('the model of the frame wins over the model of the house', async () => {
+  resetCompletionCache();
   const { client, calls } = fakeClient('const b = 2;');
   // The editor names the model the user wants for the ghost text: the model of the
   // completion is separate from the model of the agent.
@@ -267,6 +272,44 @@ test('the model of the frame wins over the model of the house', async () => {
   });
   // The frame says nothing: the house asks its own model.
   assert.equal(other.calls[0].model, 'house-model');
+});
+
+test('the answer of the completion is capped and the reasoning is off', async () => {
+  resetCompletionCache();
+  const { client, calls } = fakeClient('const b = 2;');
+  await completeAtCursor({
+    client,
+    config: { model: 'test-model' },
+    frame: { id: 'c1', content: 'const a = 1;\n', cursor: { line: 0, character: 12 } },
+  });
+  // The cap keeps a model from writing a whole file into the ghost text — and paying for
+  // it. The reasoning is billed as the answer, so it is off.
+  assert.equal(calls[0].maxOutputTokens, 256);
+  assert.equal(calls[0].effort, 'none');
+});
+
+test('the same question asked twice is one request', async () => {
+  resetCompletionCache();
+  const { client, calls } = fakeClient('const b = 2;');
+  const frame = { id: 'c1', content: 'const a = 1;\n', cursor: { line: 0, character: 12 } };
+  const first = await completeAtCursor({ client, config: { model: 'test-model' }, frame });
+  const second = await completeAtCursor({ client, config: { model: 'test-model' }, frame });
+  assert.equal(calls.length, 1, 'the second question is answered from the memory of the house');
+  assert.equal(second.text, first.text);
+  assert.equal(second.cached, true);
+});
+
+test('an empty place is not asked about', async () => {
+  resetCompletionCache();
+  const { client, calls } = fakeClient('const b = 2;');
+  const out = await completeAtCursor({
+    client,
+    config: { model: 'test-model' },
+    frame: { id: 'c1', content: 'const a = 1;\n\n\n', cursor: { line: 3, character: 0 } },
+  });
+  assert.equal(calls.length, 0, 'nothing to continue: no request goes out');
+  assert.equal(out.text, '');
+  assert.equal(out.skipped, true);
 });
 
 test('the HTTP bridge needs the token and answers with the text', async () => {
@@ -342,6 +385,6 @@ test('the frame of the completion is checked', async () => {
 });
 
 test('the limits of the protocol are the ones of the window', () => {
-  assert.equal(MAX_COMPLETION_CONTEXT_BYTES, 262144);
-  assert.equal(MAX_COMPLETION_FRAME_BYTES, 900000);
+  assert.equal(MAX_COMPLETION_CONTEXT_BYTES, 32_768);
+  assert.equal(MAX_COMPLETION_FRAME_BYTES, 65_536);
 });

@@ -19,10 +19,13 @@ import { runDoctor, formatDoctor } from './cli/doctor.js';
 import { loadConfig, redactConfig } from './config.js';
 import { readMcpFile, registerService, removeService, registerMcpServer, removeMcpServer } from './config/parser.js';
 import { defaultHome, homeConfigFile, homeMcpFile, serveFile } from './config/paths.js';
+import { backgroundFile, stopBackground } from './agent/background.js';
+import { killTreeByPid } from './tools/terminal.js';
 import { startServe, readServeRecord, pidAlive } from './server/serve.js';
 import { signRun } from './server/publish.js';
 import { createHub } from './server/u2ai.js';
 import { resolveModelRef } from '@u2ai/shared/model-refs';
+import { MCP_PRESETS, mcpPreset, presetServer } from '@u2ai/shared/mcp-presets';
 import { createServerAgent } from './server/agent.js';
 import { createMcpServer, startHttpServer, newMcpToken } from './server/mcp.js';
 import { startStdioServer } from './server/stdio.js';
@@ -175,9 +178,12 @@ async function commandServe(opts, context = {}) {
         if (!clientPromise) clientPromise = createClient({ config, env: process.env });
         return clientPromise;
     };
-    const onComplete = async (frame) => {
+    const onComplete = async (frame, options = {}) => {
         const client = await completionClient();
-        const out = await completeAtCursor({ client, config, frame });
+        // The bridge may hand the signal of a cancellation: the user typed on, and the
+        // answer of a text that is no longer there is not worth its price.
+        const signal = options?.signal instanceof AbortSignal ? options.signal : null;
+        const out = await completeAtCursor({ client, config, frame, signal });
         return { id: out.id, text: out.text };
     };
 
@@ -240,8 +246,45 @@ async function commandServe(opts, context = {}) {
 
     hub.shutdown();
     await handle.close();
+    // The proxy of the external MCP servers goes down with the server: a program of MCP
+    // that lives after the server is a program that nobody stops.
+    await agent.close?.();
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
+    return EXIT.ok;
+}
+
+/**
+ * The `stop` command: the background programs of the machine go down.
+ *
+ * The programs of MCP live in the background — they are services of the machine, and they
+ * outlive the server that started them. The record of them is in the home of the house
+ * (`~/.ai-serve/background.json`), and this command reads the record and stops what it
+ * names.
+ *
+ * @param {object} opts
+ * @returns {Promise<number>}
+ */
+async function commandStop(opts) {
+    const home = defaultHome(process.env);
+    const file = backgroundFile(home);
+    const answer = await stopBackground(file, {
+        alive: (pid) => {
+            try {
+                process.kill(pid, 0);
+                return true;
+            } catch {
+                return false;
+            }
+        },
+        kill: (pid) => killTreeByPid(pid),
+    });
+    const lines = [];
+    if (answer.stopped.length) lines.push(`Stopped: ${answer.stopped.join(', ')}.`);
+    if (answer.gone.length) lines.push(`Already gone: ${answer.gone.join(', ')}.`);
+    if (answer.failed.length) lines.push(`Could not stop: ${answer.failed.join(', ')}.`);
+    if (!lines.length) lines.push('There are no background programs of the house.');
+    for (const line of lines) console.log(line);
     return EXIT.ok;
 }
 
@@ -856,6 +899,7 @@ async function commandServices(opts) {
     const action = opts.positionals[0] ?? 'list';
     if (action === 'add') return await commandServicesAdd(opts);
     if (action === 'add-mcp') return await commandServicesAddMcp(opts);
+    if (action === 'presets') return commandServicesPresets(opts);
     if (action === 'remove') return await commandServicesRemove(opts);
     if (action !== 'list') return usage(`Unknown action of \`services\`: ${action}.`);
 
@@ -951,11 +995,45 @@ async function commandServicesAdd(opts) {
 
 /**
  * The `services add-mcp` action: an external MCP server of `mcp.json`.
+ *
+ * Either the entry is spelled out (`--url` with a token, or `--command` with its
+ * arguments), or it comes from a **preset**: `ai-serve services add-mcp --preset
+ * wordpress-remote --set WP_API_URL=https://site --set WP_API_USERNAME=admin`. The fields a
+ * preset needs are listed by `ai-serve services presets`.
+ *
  * @param {object} opts
  * @returns {Promise<number>}
  * @ai.hint io
  */
 async function commandServicesAddMcp(opts) {
+    if (opts.preset) {
+        const preset = mcpPreset(opts.preset);
+        if (!preset) {
+            return usage(`There is no preset named ${opts.preset}. Run \`services presets\` to see them.`);
+        }
+        const values = {};
+        for (const pair of Array.isArray(opts.set) ? opts.set : []) {
+            const text = String(pair ?? '');
+            const at = text.indexOf('=');
+            if (at <= 0) continue;
+            values[text.slice(0, at).trim()] = text.slice(at + 1);
+        }
+        const entry = presetServer(preset, values);
+        const name = opts.positionals[1];
+        if (name) entry.name = name;
+        try {
+            await registerMcpServer(homeMcpFile(defaultHome(process.env)), entry);
+        } catch (error) {
+            console.error(error?.message ?? String(error));
+            return EXIT.failure;
+        }
+        console.log(`Registered the MCP server ${entry.name} (${preset.title}).`);
+        const missing = (preset.fields ?? []).filter((field) => !values[field.key]);
+        if (missing.length) {
+            console.log(`The preset still needs: ${missing.map((field) => `${field.key} (${field.label})`).join('; ')}.`);
+        }
+        return EXIT.ok;
+    }
     const name = opts.positionals[1];
     if (!name) return usage('The action `services add-mcp` needs a name.');
     if (!opts.url && !opts.serviceCommand) return usage('The action `services add-mcp` needs --url or --command.');
@@ -972,6 +1050,27 @@ async function commandServicesAddMcp(opts) {
         return EXIT.failure;
     }
     console.log(`Registered the MCP server ${name}.`);
+    return EXIT.ok;
+}
+
+/**
+ * The `services presets` action: the ready-made servers of MCP and the fields they need.
+ * @param {object} opts
+ * @returns {number}
+ * @ai.hint pure
+ */
+function commandServicesPresets(opts) {
+    if (opts.flags?.json || opts.json) {
+        console.log(JSON.stringify(MCP_PRESETS, null, 2));
+        return EXIT.ok;
+    }
+    for (const preset of MCP_PRESETS) {
+        const fields = (preset.fields ?? []).map((field) => field.key).join(', ');
+        console.log(`${preset.id}${fields ? `  [${fields}]` : ''}`);
+        console.log(`  ${preset.title} — ${preset.description}`);
+    }
+    console.log('');
+    console.log('Add one: ai-serve services add-mcp --preset <id> --set <key>=<value>');
     return EXIT.ok;
 }
 
@@ -1078,6 +1177,9 @@ export async function main(argv = process.argv.slice(2), { renderer: given = nul
     }
     if (opts.command === 'doctor') {
         return await commandDoctor(opts);
+    }
+    if (opts.command === 'stop') {
+        return await commandStop(opts);
     }
     if (COMMAND_NAMES.includes(opts.command)) {
         return pending(opts.command);

@@ -668,6 +668,8 @@ export async function executeToolRequest(name, args = {}, {
     client = null,
     clientTools = null,
     callClient = null,
+    mcpTools = null,
+    callMcp = null,
     flatBytes = 0,
 } = {}) {
     const tool = resolveToolName(name);
@@ -699,6 +701,8 @@ export async function executeToolRequest(name, args = {}, {
             client,
             clientTools,
             callClient,
+            mcpTools,
+            callMcp,
             flatBytes,
         });
         return {
@@ -889,7 +893,7 @@ async function runScript({ root, path: file, args = [], shell = null, cwd = null
  * @exports
  * @ai.hint io
  */
-export async function executeTool(name, args = {}, { root, config = null, signal, client = null, clientTools = null, callClient = null, flatBytes = 0 } = {}) {
+export async function executeTool(name, args = {}, { root, config = null, signal, client = null, clientTools = null, callClient = null, mcpTools = null, callMcp = null, flatBytes = 0 } = {}) {
     const spec = TOOL_SPECS[name];
     if (!spec) throw new Error(`There is no tool named ${name}.`);
     if (!root) throw new Error('The root of the tools is not set.');
@@ -1108,6 +1112,17 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             });
             const runner = createCodeModeRunner({
                 execute: async (toolName, toolArgs) => {
+                    // **The external MCP servers first.** The tool of an external server
+                    // belongs to it and to nobody else: the program calls `server__tool`, and
+                    // the call goes to the server that owns the tool.
+                    if (typeof callMcp === 'function' && Array.isArray(mcpTools)
+                        && mcpTools.some((tool) => tool?.name === toolName)) {
+                        const result = await callMcp(toolName, toolArgs);
+                        if (result?.ok === false) {
+                            throw new Error(result.error || 'The tool of the MCP server failed.');
+                        }
+                        return typeof result?.text === 'string' ? result.text : JSON.stringify(result ?? null);
+                    }
                     // The tools of the clients of the bus: the editor holds them, and
                     // the server calls them back. The program of the model knows them
                     // by the names of the catalog of the model — with the prefix of the
@@ -1130,11 +1145,19 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                     const out = await executeTool(toolName, toolArgs, { root, config, signal });
                     return typeof out?.text === 'string' ? out.text : JSON.stringify(out ?? null);
                 },
-                // The catalogue of the program: the tools of the house and the tools of
-                // the clients, so the program may call them by the names the model knows.
+                // The catalogue of the program: the tools of the house, the tools of the
+                // clients and the tools of the external servers of MCP, so the program may
+                // call them by the names the model knows.
                 specs: [
                     ...toolDefinitions(),
                     ...(Array.isArray(clientTools) ? clientTools : []).map((tool) => ({
+                        name: String(tool?.name ?? ''),
+                        description: String(tool?.description ?? ''),
+                        parameters: tool?.parameters && typeof tool.parameters === 'object'
+                            ? tool.parameters
+                            : { type: 'object', properties: {} },
+                    })),
+                    ...(Array.isArray(mcpTools) ? mcpTools : []).map((tool) => ({
                         name: String(tool?.name ?? ''),
                         description: String(tool?.description ?? ''),
                         parameters: tool?.parameters && typeof tool.parameters === 'object'

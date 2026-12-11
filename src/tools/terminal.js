@@ -87,24 +87,43 @@ function shellCommand(command, shell) {
 }
 
 /**
- * Kill a child and the processes it started.
+ * Kill a child and the processes it started — **without waiting**.
+ *
+ * The tree is asked to die and the caller goes on: a kill that waits blocks the house
+ * behind one process that may not answer.
+ *
  * @param {import('node:child_process').ChildProcess} child
  * @returns {void}
+ * @exports
  * @ai.hint io
  */
-function killTree(child) {
+export function killTree(child) {
     if (!child?.pid) return;
+    killTreeByPid(child.pid);
+}
+
+/**
+ * Kill a process of the machine and the processes it started — **without waiting**.
+ *
+ * The tree is asked to die and the caller goes on: a kill that waits blocks the house
+ * behind one process that may not answer.
+ *
+ * @param {number} pid
+ * @returns {void}
+ * @exports
+ * @ai.hint pure
+ */
+export function killTreeByPid(pid) {
+    if (!pid) { return; }
     if (process.platform === 'win32') {
-        // taskkill must see the parent alive to enumerate its tree; the shell dies afterwards.
-        const fallback = () => { try { child.kill('SIGKILL'); } catch { /* already gone */ } };
         try {
-            const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-            killer.once('error', fallback);
-            killer.once('close', fallback);
-        } catch { fallback(); }
+            // taskkill must see the parent alive to enumerate its tree; the shell dies after.
+            const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+            killer.unref?.();
+        } catch { /* taskkill is not there: the process itself is killed */ }
         return;
     }
-    try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
+    try { process.kill(-pid, 'SIGKILL'); } catch { /* the group is not there */ }
 }
 
 /**

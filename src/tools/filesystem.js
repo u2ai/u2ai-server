@@ -233,6 +233,17 @@ export async function searchFiles({
                 if (includeNoisy ? entry.name === 'node_modules' : NOISY_DIRS.test(entry.name)) continue;
                 if (isForbiddenDirName(entry.name)) continue;
                 await walk(path.join(current, entry.name), relative);
+            } else if (entry.isSymbolicLink() && !prefix) {
+                // **The links of the root are the projects of the house.** The house keeps
+                // its projects beside the workspace and links to them, and the search has to
+                // reach them — otherwise the agent cannot find anything in the projects of
+                // the house. The link is followed only when it is directly under the root of
+                // the walk: a link deeper may lead anywhere.
+                const link = path.join(current, entry.name);
+                const info = await stat(link).catch(() => null);
+                if (info?.isDirectory()) {
+                    await walk(link, relative);
+                }
             } else if (entry.isFile()) {
                 if (isProtectedFileName(entry.name)) continue;
                 const full = path.join(current, entry.name);

@@ -342,6 +342,11 @@ export function validateConfig(config) {
   if (c.completion.model !== null && (typeof c.completion.model !== 'string' || !c.completion.model.trim())) fail('completion.model: строка или null');
   checkModelRef(c.completion.model, 'completion.model', fail, c);
   if (c.completion.effort !== null && !ENUMS.reasoningEfforts.includes(c.completion.effort)) fail(`completion.effort: ${ENUMS.reasoningEfforts.join(' | ')}`);
+  // The price of the completion: the cap of the answer and the size of the window.
+  for (const key of ['maxOutputTokens', 'maxContextBytes', 'maxFrameBytes']) {
+    const value = c.completion[key];
+    if (value !== null && !(Number.isSafeInteger(value) && value > 0)) fail(`completion.${key}: целое > 0 или null`);
+  }
 
   if (!isRecord(c.mcp)) fail('mcp должен быть объектом');
   for (const key of Object.keys(c.mcp)) if (!(key in defaults.mcp)) fail(`mcp.${key}: неизвестное поле`);

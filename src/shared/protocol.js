@@ -24,11 +24,24 @@ export const PROTOCOL_VERSION = '0.4';
 /** Largest accepted frame. A bigger frame closes the socket with the code 1009. */
 export const MAX_FRAME_BYTES = 1_048_576;
 
-/** A document up to this size goes to the model whole. */
-export const MAX_COMPLETION_CONTEXT_BYTES = 262_144;
+/**
+ * A document up to this size goes to the model whole.
+ *
+ * **The completion is asked on every pause of the typing**, so every byte of the window is
+ * paid for again and again: a window of a quarter of a megabyte turns a day of typing into
+ * a fortune. A completion needs the lines around the cursor, and the names they hold — not
+ * the file. So the whole file goes only when it is really small, and a bigger one is cut to
+ * the window below.
+ */
+export const MAX_COMPLETION_CONTEXT_BYTES = 32_768;
 
-/** A completion frame bigger than this shrinks the window of the file. */
-export const MAX_COMPLETION_FRAME_BYTES = 900_000;
+/**
+ * A window bigger than this shrinks further.
+ *
+ * This is the hard ceiling of the prompt of one completion: whatever the lines of the file
+ * are, the model never sees more than this.
+ */
+export const MAX_COMPLETION_FRAME_BYTES = 65_536;
 
 /**
  * How long the server waits for the answer of the holder of a tool.
@@ -41,17 +54,21 @@ export const TOOL_REQUEST_TIMEOUT_MS = 120_000;
 /**
  * The radii of the window around the cursor: the lines above and below it.
  *
- * The window shrinks when the frame does not fit: 200/50, then 100/25, 50/12, 25/6, 12/3,
- * 6/1, and at last the line of the cursor alone.
+ * The window shrinks when the frame does not fit: 80/20, then 40/10, 20/5, 10/2, 5/1, and
+ * at last the line of the cursor alone.
+ *
+ * **The first radius is the price of the whole feature.** A completion is asked on every
+ * pause of the typing, so the window of two hundred and fifty lines was paid for hundreds
+ * of times a day. Eighty lines above and twenty below hold the names the insertion needs —
+ * the imports, the signature, the body of the function — and cost a third of that.
  * @type {ReadonlyArray<readonly [number, number]>}
  */
 export const COMPLETION_WINDOWS = Object.freeze([
-    Object.freeze([200, 50]),
-    Object.freeze([100, 25]),
-    Object.freeze([50, 12]),
-    Object.freeze([25, 6]),
-    Object.freeze([12, 3]),
-    Object.freeze([6, 1]),
+    Object.freeze([80, 20]),
+    Object.freeze([40, 10]),
+    Object.freeze([20, 5]),
+    Object.freeze([10, 2]),
+    Object.freeze([5, 1]),
     Object.freeze([0, 0]),
 ]);
 

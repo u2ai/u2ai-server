@@ -36,6 +36,7 @@ import { resolveModelRef } from '@u2ai/shared/model-refs';
 import { buildSkillInstructions, discoverSkills, skillsDirectory } from '../agent/skills.js';
 import { collectRoleContext } from '../agent/context.js';
 import { createToolProxy } from '../client/proxy.js';
+import { backgroundFile as backgroundFileOf, rememberBackground } from '../agent/background.js';
 import { threadMessages } from './thread.js';
 import { memoryNote } from '../tools/memory.js';
 import { SERVER_SUBAGENT_NAMES, subagentNote, createSubagentSpawner } from '../agent/subagent.js';
@@ -152,6 +153,29 @@ export const AGENT_INSTRUCTIONS = [
     'Be exact and short. Do not describe what you are about to do — do it.',
     VISION_INSTRUCTIONS,
 ].join(' ');
+
+/**
+ * The words the model gets when the external servers of MCP are connected.
+ *
+ * The tools of the external servers are in the catalog with the name of the server in
+ * front of them (`wordpress-remote__wp_get_posts`), and a model that has not met them
+ * before may not know what they are. The note says it in one breath: they are tools like
+ * the others, they reach the outside world, and their answers are facts.
+ *
+ * @param {object[]} tools the tools of the proxy
+ * @returns {string}
+ * @ai.hint pure
+ */
+function mcpNoteOf(tools) {
+    const servers = [...new Set((Array.isArray(tools) ? tools : []).map((tool) => String(tool?.server ?? '')).filter(Boolean))];
+    if (!servers.length) return '';
+    return [
+        `External MCP servers are connected: ${servers.join(', ')}.`,
+        'Their tools are in the catalog with the name of the server in front of them: `server__tool`.',
+        'Call them like any other tool — they reach the outside world (the site of the user, Figma, the browser, the files), and their answers are facts about it.',
+        'A program of `code_mode` may call them too, by the same names.',
+    ].join(' ');
+}
 
 /**
  * The context of a run: the card of the project and the rules of the project.
@@ -366,11 +390,38 @@ export function createServerAgent({
     // tools of the other servers are still there, and the run goes on without the ones of
     // the broken server.
     let proxyPromise = null;
+    // The children of the external servers: they are known **before** the handshake, so the
+    // shutdown can let them go even when a server never answers.
+    const proxyChildren = new Set();
+    // **The programs of MCP are not killed on the exit of the server.**
+    //
+    // A program of MCP is a service of the machine: a bridge of the memory, the Playground
+    // of WordPress, the tools of the browser. It is started detached, it has its own group
+    // of processes, and it outlives the server that started it — the house only lets the
+    // pipes go. The record in `~/.ai-serve/background.json` is what lets the command `stop`
+    // end it later, and a program that nobody knows about is a program that nobody stops.
+    //
+    // So nothing is killed here, and nothing is waited for: the exit of the server is the
+    // exit of the server.
+    // The record of the background programs: the programs of MCP live in the background,
+    // and the record is what lets the house stop them later.
+    const backgroundFile = backgroundFileOf(config?.home ?? '');
     const mcpProxy = async () => {
         const servers = Array.isArray(config?.mcpServers) ? config.mcpServers : [];
         if (!servers.length) { return null; }
         if (!proxyPromise) {
-            proxyPromise = createToolProxy(servers, { env: process.env })
+            proxyPromise = createToolProxy(servers, {
+                env: process.env,
+                onChild: (child) => {
+                    proxyChildren.add(child);
+                    const entry = servers.find((item) => item?.name === child.name);
+                    rememberBackground(backgroundFile, {
+                        name: child.name,
+                        pid: child.process?.pid ?? 0,
+                        command: [child.process?.spawnfile, ...(child.process?.spawnargs ?? []).slice(1)].filter(Boolean).join(' '),
+                    }).catch(() => {});
+                },
+            })
                 .then((proxy) => {
                     for (const failure of proxy.errors ?? []) {
                         console.warn(`[ai-serve] the MCP server ${failure.name} is not available: ${failure.message}`);
@@ -384,6 +435,30 @@ export function createServerAgent({
                 });
         }
         return await proxyPromise;
+    };
+
+    /**
+     * Let the external servers of MCP go.
+     *
+     * The shutdown must not **wait** for the handshake of a server that never answers: the
+     * children go first, and they go at once. The house closes the pipes and does not kill
+     * the programs — they are services of the machine, and the record in
+     * `~/.ai-serve/background.json` is what lets the command `stop` end them later.
+     *
+     * @returns {Promise<void>}
+     * @ai.hint io
+     */
+    const closeMcpProxy = async () => {
+        // The children go first, and they go at once: the handshake may never finish.
+        for (const child of proxyChildren) {
+            try { await child.close(); } catch { /* the child is gone */ }
+        }
+        proxyChildren.clear();
+        const proxy = await Promise.race([
+            proxyPromise?.catch?.(() => null) ?? Promise.resolve(null),
+            new Promise((resolve) => { setTimeout(() => resolve(null), 2000); }),
+        ]);
+        try { await proxy?.close?.(); } catch { /* the proxy is gone */ }
     };
 
     /**
@@ -585,6 +660,11 @@ export function createServerAgent({
                     // **Закон трёх попыток.** Провал программы чинит модель: починке нужен
                     // клиент API, и он у агента уже есть.
                     client: await api().catch(() => null),
+                    // **The tools of the external MCP servers.** A program of Code Mode may
+                    // call them by the names of the catalog of the model — `server__tool` —
+                    // so the house hands the proxy to the runner of the tools.
+                    mcpTools: Array.isArray(proxy?.tools) ? proxy.tools : [],
+                    callMcp: proxy ? (toolName, toolArgs) => proxy.call(toolName, toolArgs) : null,
                 });
             }
         } catch (error) {
@@ -1086,7 +1166,10 @@ export function createServerAgent({
         // told about it only when the tool is there — a note about a tool that is not
         // published is a lie.
         const memory = ownNames.includes('call_ai_memory') ? memoryNote() : '';
-        const system = [baseSystem, skillCatalogue, memory, handOver].filter(Boolean).join('\n\n');
+        // The external servers of MCP: the model is told what their tools are, and only when
+        // they are really there — a note about a tool that is not published is a lie.
+        const mcpNote = mcpNoteOf(mcpTools);
+        const system = [baseSystem, skillCatalogue, memory, handOver, mcpNote].filter(Boolean).join('\n\n');
         const maxTurns = Number.isSafeInteger(frame?.maxTurns) && frame.maxTurns > 0
             ? frame.maxTurns
             : (config?.limits?.maxTurns ?? 24);
@@ -1193,5 +1276,20 @@ export function createServerAgent({
         }
     };
 
-    return { start, answer };
+    return {
+        start,
+        answer,
+        /**
+         * Close the agent: the proxy of the external MCP servers goes down with it.
+         *
+         * The proxy holds the programs of the servers — `npx`, the servers of the machine —
+         * and a program that lives after the server is a program that nobody stops.
+         *
+         * @returns {Promise<void>}
+         * @ai.hint io
+         */
+        async close() {
+            await closeMcpProxy();
+        },
+    };
 }

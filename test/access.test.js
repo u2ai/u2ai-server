@@ -46,13 +46,32 @@ test('the rules of the paths: the escape, the secrets and the read-only director
   }
 });
 
-test('the symbolic link out of the root is refused', async () => {
+test('the symbolic link of the root is part of the project', async () => {
   const root = await tempDir();
   const outside = await tempDir();
   try {
     await writeFile(path.join(outside, 'data.txt'), 'no', 'utf8');
     await symlink(outside, path.join(root, 'link'), 'dir');
-    await assert.rejects(() => resolveInside(root, 'link/data.txt'), /symbolic link leaves the working directory/);
+    // The house keeps its projects beside the workspace and links to them: the link of the
+    // root is the project, and a path through it is inside the working directory.
+    const inside = await resolveInside(root, 'link/data.txt');
+    assert.equal(inside.rel, 'link/data.txt');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test('a symbolic link deeper than the root that leaves the root is refused', async () => {
+  const root = await tempDir();
+  const outside = await tempDir();
+  try {
+    await mkdir(path.join(root, 'sub'), { recursive: true });
+    await writeFile(path.join(outside, 'data.txt'), 'no', 'utf8');
+    await symlink(outside, path.join(root, 'sub', 'link'), 'dir');
+    // A link inside a project may lead anywhere: only the links of the root are the
+    // projects of the house.
+    await assert.rejects(() => resolveInside(root, 'sub/link/data.txt'), /symbolic link leaves the working directory/);
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });

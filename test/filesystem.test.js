@@ -74,12 +74,24 @@ test('an absolute path outside the root is refused', async () => {
   await assert.rejects(() => resolveInside(root, path.join(os.tmpdir(), 'other.txt')), /outside/);
 });
 
-test('a symbolic link that leaves the root is refused', async () => {
+test('a symbolic link of the root is part of the project', async () => {
   const root = await tempProject();
   const outside = await tempProject();
   await writeFile(path.join(outside, 'outside.txt'), 'x', 'utf8');
   await symlink(outside, path.join(root, 'link'), 'dir');
-  await assert.rejects(() => resolveInside(root, 'link/outside.txt'), /symbolic link/);
+  // The house keeps its projects beside the workspace and links to them: the link of the
+  // root is the project, and a path through it is inside the working directory.
+  const inside = await resolveInside(root, 'link/outside.txt');
+  assert.equal(inside.rel, 'link/outside.txt');
+});
+
+test('a symbolic link deeper than the root that leaves the root is refused', async () => {
+  const root = await tempProject();
+  const outside = await tempProject();
+  await writeFile(path.join(outside, 'outside.txt'), 'x', 'utf8');
+  await mkdir(path.join(root, 'sub'), { recursive: true });
+  await symlink(outside, path.join(root, 'sub', 'link'), 'dir');
+  await assert.rejects(() => resolveInside(root, 'sub/link/outside.txt'), /symbolic link/);
 });
 
 test('the secret files are refused', async () => {

@@ -1015,6 +1015,8 @@ export function createHub({
         approve = 'ask',
         timeoutMs = toolTimeoutMs,
         client = null,
+        mcpTools = null,
+        callMcp = null,
     } = {}) {
         const answer = await requestTool(runId, name, args, { signal, timeoutMs });
         if (answer) {
@@ -1057,6 +1059,9 @@ export function createHub({
             client,
             clientTools,
             callClient,
+            // The tools of the external MCP servers: the program of Code Mode may call them.
+            mcpTools,
+            callMcp,
             // The budget of the memory of the run: the code of the project goes into it
             // before the program starts.
             flatBytes: Number(config?.limits?.flatBytes) > 0 ? Number(config.limits.flatBytes) : 0,
@@ -1222,6 +1227,12 @@ export function attachConnection(hub, connection) {
  * token of the server is checked by the caller, before the socket is attached — the token
  * travels in the query of the upgrade.
  *
+ * **A `cancel` frame stops a request that is on its way.** The user types on, and the
+ * question the editor asked a moment ago is already stale: the model would answer a text
+ * that is no longer there, and the house would pay for it. So the bridge keeps the
+ * requests by their id, aborts the one the editor cancels, and aborts all of them when the
+ * socket closes.
+ *
  * @param {import('./ws.js').WsConnection} connection
  * @param {{ onComplete: Function }} options
  * @returns {void}
@@ -1239,6 +1250,23 @@ export function attachCompletionSocket(connection, { onComplete } = {}) {
         try { connection.send(encodeFrame(frame)); } catch { /* the socket is gone */ }
     };
 
+    /** The requests that are still on their way, by their id. */
+    const pending = new Map();
+
+    /**
+     * Stop the request of an id.
+     * @param {string} id
+     * @returns {boolean} whether a request was stopped
+     * @ai.hint io
+     */
+    const stop = (id) => {
+        const controller = pending.get(id);
+        if (!controller) return false;
+        pending.delete(id);
+        try { controller.abort(); } catch { /* already stopped */ }
+        return true;
+    };
+
     connection.on('message', (text) => {
         const answer = decodeFrame(text);
         if (!answer.ok) {
@@ -1246,6 +1274,11 @@ export function attachCompletionSocket(connection, { onComplete } = {}) {
             return;
         }
         const frame = answer.frame;
+        if (frame.type === 'cancel') {
+            // The editor typed on: the request goes away, and no answer comes back.
+            stop(typeof frame.id === 'string' ? frame.id : '');
+            return;
+        }
         if (frame.type !== 'complete') {
             send(errorFrame('bad_request', 'The completion socket takes complete frames only.'));
             return;
@@ -1254,16 +1287,29 @@ export function attachCompletionSocket(connection, { onComplete } = {}) {
             send(errorFrame('not_ready', 'The completion bridge is not running yet.'));
             return;
         }
-        void Promise.resolve(onComplete(frame))
+        const id = typeof frame.id === 'string' ? frame.id : '';
+        // A request with the same id replaces the one that is still on its way.
+        if (id) stop(id);
+        const controller = new AbortController();
+        if (id) pending.set(id, controller);
+        void Promise.resolve(onComplete(frame, { signal: controller.signal }))
             .then((result) => {
+                if (id) pending.delete(id);
+                if (controller.signal.aborted) return;
                 send({
                     type: 'completion',
-                    id: typeof frame.id === 'string' ? frame.id : null,
+                    id: id || null,
                     text: String(result?.text ?? result ?? ''),
                 });
             })
             .catch((error) => {
+                if (id) pending.delete(id);
+                if (controller.signal.aborted) return;
                 send(errorFrame('completion_failed', error?.message ?? 'The completion failed.'));
             });
+    });
+
+    connection.on('close', () => {
+        for (const id of [...pending.keys()]) stop(id);
     });
 }

@@ -127,7 +127,7 @@ export function proxyToolDefinition(server, tool) {
  * @exports
  * @ai.hint io
  */
-export async function connectServer(entry, { index = 0, protocolVersion = undefined, env = null } = {}) {
+export async function connectServer(entry, { index = 0, protocolVersion = undefined, env = null, onChild = null } = {}) {
     const server = normalizeServer(entry, index);
     let transport;
     let closeProcess = async () => { };
@@ -139,6 +139,11 @@ export async function connectServer(entry, { index = 0, protocolVersion = undefi
             cwd: server.cwd,
             timeoutMs: server.timeoutMs,
         });
+        // The child is known **before** the handshake: a server that never answers the
+        // handshake is still a process, and the shutdown has to be able to stop it.
+        // The name of the server travels with the child: the record of the background
+        // programs is written by the name.
+        onChild?.({ ...child, name: server.name });
         transport = child.transport;
         closeProcess = () => child.close();
     } else {
@@ -180,7 +185,7 @@ export async function connectServer(entry, { index = 0, protocolVersion = undefi
  * @exports
  * @ai.hint io
  */
-export async function connectServers(entries, { protocolVersion = undefined, env = null } = {}) {
+export async function connectServers(entries, { protocolVersion = undefined, env = null, onChild = null } = {}) {
     const list = Array.isArray(entries) ? entries : [];
     const servers = [];
     const errors = [];
@@ -188,7 +193,7 @@ export async function connectServers(entries, { protocolVersion = undefined, env
     for (const [index, entry] of list.entries()) {
         let server;
         try {
-            server = await connectServer(entry, { index, protocolVersion, env });
+            server = await connectServer(entry, { index, protocolVersion, env, onChild });
         } catch (error) {
             const name = entry && typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : `server${index + 1}`;
             errors.push({ name, message: error?.message ?? String(error) });
@@ -237,8 +242,8 @@ function toolResultText(answer) {
  * @exports
  * @ai.hint io
  */
-export async function createToolProxy(entries, { protocolVersion = undefined, env = null } = {}) {
-    const connected = await connectServers(entries, { protocolVersion, env });
+export async function createToolProxy(entries, { protocolVersion = undefined, env = null, onChild = null } = {}) {
+    const connected = await connectServers(entries, { protocolVersion, env, onChild });
     const owners = new Map();
     for (const server of connected.servers) {
         for (const tool of server.tools) {

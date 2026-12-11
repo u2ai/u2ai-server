@@ -35,8 +35,10 @@ import { decodeFrame, validateFrame, validateStart } from '../src/shared/decoder
 
 test('the limits of the protocol are the ones of the client', () => {
     assert.equal(MAX_FRAME_BYTES, 1_048_576);
-    assert.equal(MAX_COMPLETION_CONTEXT_BYTES, 262_144);
-    assert.equal(MAX_COMPLETION_FRAME_BYTES, 900_000);
+    // The window of the completion is small on purpose: it is asked on every pause of the
+    // typing, so every byte of it is paid for hundreds of times a day.
+    assert.equal(MAX_COMPLETION_CONTEXT_BYTES, 32_768);
+    assert.equal(MAX_COMPLETION_FRAME_BYTES, 65_536);
 });
 
 test('the commands, the approve modes and the decisions are closed lists', () => {

@@ -11,6 +11,7 @@
  */
 
 import { ENUMS } from './constants.js';
+import { MAX_COMPLETION_CONTEXT_BYTES, MAX_COMPLETION_FRAME_BYTES } from '../shared/protocol.js';
 
 export const defaults = {
   // --- API -----------------------------------------------------------------
@@ -41,6 +42,9 @@ export const defaults = {
     gpt: ['openai/gpt-6.1-terra', 'openai/gpt-6.2-sol'],
     gemini: ['google/gemini-4-hydrogen', 'google/gemini-4-neon'],
     claude: ['anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5'],
+    minimax: ['minimax/minimax-m3.1-flash', 'minimax/minimax-m4'],
+    glm: ['z-ai/glm-5.3-flashx', 'z-ai/glm-5.4'],
+    qwen: ['qwen/qwen4-35b-a3b', 'qwen/qwen4-max'],
   },  /**
    * The groups of models: a named list of models of one kind — the small and the budget
    * models of the house.
@@ -58,7 +62,8 @@ export const defaults = {
       { model: 'google/gemini-3.8-flash' },
       { model: 'minimax/minimax-m3.1-flash' },
       { model: 'z-ai/glm-5.3-flashx' },
-      { model: 'deepseek/deepseek-v4.1-flash' }
+      { model: 'deepseek/deepseek-v4.1-flash' },
+      { model: 'qwen/qwen4-35b-a3b' }
     ],
   },
   reasoning: { effort: 'medium', summary: 'auto', mode: null },
@@ -228,8 +233,26 @@ export const defaults = {
      * small models answers it — the cheapest model that fits the work.
      */
     model: 'deepseek/deepseek-v4.1-flash',
-    /** The reasoning effort of the completion. */
-    effort: 'low',
+    /**
+     * The reasoning effort of the completion.
+     *
+     * **Off.** The reasoning is billed as the answer, and a ghost text is not a task to
+     * think about: the model that "thinks" for a thousand tokens before it writes a line
+     * costs a thousand tokens for a line the user may never accept. A model whose card
+     * has no `none` answers with the lowest level of its ladder.
+     */
+    effort: 'none',
+    /**
+     * The cap of the answer of one completion, in tokens.
+     *
+     * An insertion is a few characters. The cap keeps a model from writing a whole file
+     * into the ghost text — and pays for it.
+     */
+    maxOutputTokens: 256,
+    /** A document up to this size goes to the model whole, in bytes. */
+    maxContextBytes: MAX_COMPLETION_CONTEXT_BYTES,
+    /** The hard ceiling of the prompt of one completion, in bytes. */
+    maxFrameBytes: MAX_COMPLETION_FRAME_BYTES,
   },
 
   // --- MCP ------------------------------------------------------------------

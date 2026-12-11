@@ -18,6 +18,7 @@ export const COMMAND_NAMES = Object.freeze([
     'services',
     'config',
     'doctor',
+    'stop',
 ]);
 
 /**
@@ -54,9 +55,14 @@ Commands:
   services             List the external services (ai-serve and MCP) and their state.
                        'services add <name> --url <url>' registers a service in config.json,
                        'services add-mcp <name> --command <cmd>' an MCP server in mcp.json,
+                       'services add-mcp --preset <id> --set <key>=<value>' a ready one
+                       (WordPress, Figma, the browser), 'services presets' lists them,
                        'services remove <name>' takes one away.
   config               Print the resolved configuration.
   doctor               Check the environment: Node, config, keys, port, services.
+  stop                 Stop the background programs of the machine: the external MCP
+                       servers that live in the background and outlive the server that
+                       started them. The record of them is in ~/.ai-serve/background.json.
 
 Options:
       --port <n>       The port to listen on (default: a free port).
