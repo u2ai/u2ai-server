@@ -328,6 +328,13 @@ export function createServerProfile({
             tools: catalog.map((tool) => tool?.name).filter(Boolean),
             signal,
             onEvent,
+            // **The model of the session.** The client names it, and may change it while the
+            // agent works: the agent asks for it on every turn, so the new model answers the
+            // next turn with everything the run has.
+            modelOf: () => {
+                const named = typeof session?.model === 'string' && session.model.trim() ? session.model.trim() : null;
+                return named;
+            },
             // The слова оператора, которые пришли, пока агент работал: агент забирает
             // их между ходами.
             takeInput: typeof takeInput === 'function' ? takeInput : null,

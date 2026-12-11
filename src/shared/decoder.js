@@ -125,6 +125,20 @@ export function validateFrame(frame) {
             if (!textOf(frame.runId).trim()) return fail('bad_request', 'The cancel frame needs a runId.');
             return { ok: true, frame };
         }
+        case 'model': {
+            // **The model of a run that is going on.** The client names the model it wants
+            // from now on, and the run keeps everything it has: the conversation, the
+            // files it wrote, the rights, the memory. The next turn is answered by the new
+            // model, and the work goes on.
+            if (!textOf(frame.runId).trim()) return fail('bad_request', 'The model frame needs a runId.');
+            if (typeof frame.model !== 'string') {
+                return fail('bad_request', 'The model must be a string.');
+            }
+            if (!frame.model.trim()) {
+                return fail('bad_request', 'The model must not be empty.');
+            }
+            return { ok: true, frame };
+        }
         case 'subscribe':
         case 'unsubscribe':
         case 'resume': {

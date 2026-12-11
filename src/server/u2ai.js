@@ -583,6 +583,9 @@ export function createHub({
             title: `${frame.command} ${prompt}`.trim().slice(0, 200),
             cwd: typeof frame.cwd === 'string' ? frame.cwd : '',
             prompt,
+            // The frame of the run stays with it: a frame of `model` changes the model
+            // of a run that is going on, and the run must see the change.
+            frame,
         });
         socket.subs.add(run.id);
         broadcast(runStartedFrame(publicRun(run)));
@@ -670,6 +673,20 @@ export function createHub({
                 if (!run) return;
                 run.controller?.abort();
                 finish(run.id, 'cancelled', 130);
+                return;
+            }
+            case 'model': {
+                // **The model of a run that is going on.** The run keeps everything it
+                // has — the conversation, the files it wrote, the rights, the memory — and
+                // the next turn is answered by the new model. The agent sees the change on
+                // its next turn and says so in the run.
+                const run = owned(socket, frame.runId);
+                if (!run) return;
+                if (!isRecord(run.frame)) {
+                    send(socket, errorFrame('bad_request', 'This run does not take a model.'));
+                    return;
+                }
+                run.frame.model = frame.model.trim();
                 return;
             }
             case 'input': {

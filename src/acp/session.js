@@ -429,6 +429,29 @@ export function createSessionStore({
         },
 
         /**
+         * The model of a session.
+         *
+         * The client names the model it wants. A session that is working keeps everything
+         * it has — the conversation, the files, the rights — and the next turn is answered
+         * by the model the session names now.
+         *
+         * @param {string} sessionId
+         * @param {string} model the model from now on
+         * @returns {Promise<string|null>} the model, or null when there is no such session
+         * @ai.hint io
+         */
+        async setModel(sessionId, model) {
+            const session = sessions.get(String(sessionId ?? ''));
+            if (!session) return null;
+            const wanted = typeof model === 'string' ? model.trim() : '';
+            if (!wanted) return null;
+            session.model = wanted;
+            session.updatedAt = new Date().toISOString();
+            await writeState(session, 'running');
+            return session.model;
+        },
+
+        /**
          * The proxy of the servers of a session: the инструменты снаружи.
          *
          * @param {string} sessionId

@@ -114,7 +114,7 @@ export const REJECTED_START_FIELDS = Object.freeze(['background', 'detach', 'job
 /** The frames a client may send. */
 export const FRAME_TYPES = Object.freeze([
     'hello', 'start', 'input', 'approve', 'answer', 'complete', 'cancel', 'subscribe', 'unsubscribe', 'ping',
-    'processing.claim', 'tool.result', 'tools.register', 'resume',
+    'processing.claim', 'tool.result', 'tools.register', 'resume', 'model',
 ]);
 
 /**
@@ -150,6 +150,7 @@ export const EVENT_TYPES = Object.freeze([
     'approval.pending', 'question.pending', 'processing.held',
     'processing.claimed', 'processing.released', 'tool.request',
     'subagent.start', 'subagent.status', 'subagent.done',
+    'model.changed',
 ]);
 
 /**

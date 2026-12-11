@@ -799,6 +799,14 @@ export function createServerAgent({
             prompt: asked,
             approve: 'ask',
         };
+        // **The model of the session.** The client names the model it wants, and the model
+        // may change while the agent works: `modelOf` is asked again on every turn, so the
+        // new model answers the next turn — with the whole conversation, the tools and the
+        // rights of the run.
+        const modelOf = typeof request.modelOf === 'function'
+            ? request.modelOf
+            : () => (typeof request.model === 'string' && request.model.trim() ? request.model.trim() : null);
+        let currentModel = null;
         // **The parts of the prompt** — the pictures and the files that came with it. The
         // client of the protocol sends them beside the words, and the model must see
         // them: a picture stays a picture, and it does not become a wall of base64 in
@@ -884,11 +892,30 @@ export function createServerAgent({
                     });
                 }
             }
+            // **The model may change under the work** — the client names another one while
+            // the agent works. The next turn is answered by it, and everything above stays:
+            // the conversation with the calls of the tools, the files, the rights.
+            const nextModel = modelOf();
+            if (nextModel && nextModel !== currentModel) {
+                const previous = currentModel;
+                currentModel = nextModel;
+                if (previous) {
+                    input.push({
+                        role: 'user',
+                        content: [textPart(
+                            `## The model is changed\nFrom now on you are ${currentModel}. You take over from ${previous}.`
+                            + ' The work is going on: everything above — the task, what was read, what was written, the results of the tools — is yours now. Continue it from where it stopped. Do not begin again, and do not ask again what was already answered.',
+                        )],
+                    });
+                    seen?.({ type: 'model.changed', model: currentModel, previous });
+                }
+            }
             const answerOfModel = await ask(run, {
                 input,
                 tools,
                 system,
                 signal,
+                model: currentModel,
                 onEvent: (event) => {
                     forward(run, event);
                     seen?.(event);
@@ -992,7 +1019,7 @@ export function createServerAgent({
         let text = '';
         // The model of the run: the frame of the client names it, and the house keeps
         // its own when the frame says nothing.
-        const wanted = typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
+        const asked = typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
         // The conversation of the run is kept as it goes: the work may be continued from
         // the point where it stopped, and the model must see what it has already done.
         //
@@ -1007,8 +1034,28 @@ export function createServerAgent({
                 hub.keepThread(run.ownerId, threadMessages(conversation, answer));
             }
         };
+        // **The model may change under the work.** The client names another model while
+        // the run is going on, and the next turn is answered by it. Everything else stays
+        // as it is: the conversation with its calls of the tools, the files that were
+        // written, the rights, the memory of the run. The new model continues the work of
+        // the one before it — and is told so, because it must not begin again.
+        let current = asked;
         for (let turn = 1; turn <= maxTurns; turn += 1) {
-            const answer = await ask(run, { input, tools, system, signal, model: wanted });
+            const next = typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
+            if (next && next !== current) {
+                const previous = current;
+                current = next;
+                input.push({
+                    role: 'user',
+                    content: [textPart(
+                        `## The model is changed\nFrom now on you are ${current}.`
+                        + (previous ? ` You take over from ${previous}.` : '')
+                        + ' The work is going on: everything above — the task, what was read, what was written, the results of the tools — is yours now. Continue it from where it stopped. Do not begin again, and do not ask again what was already answered.',
+                    )],
+                });
+                publish(run.id, { type: 'model.changed', model: current, previous });
+            }
+            const answer = await ask(run, { input, tools, system, signal, model: current });
             if (answer.text) text = answer.text;
             const calls = Array.isArray(answer.toolCalls) ? answer.toolCalls : [];
             if (!calls.length) {

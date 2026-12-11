@@ -463,6 +463,24 @@ export function createAcpServer({
             return resultOf(id, {});
         }
 
+        if (method === ACP_METHODS.sessionSetModel) {
+            // **The model of the session changes under the work.** The session keeps its
+            // conversation, its files and its rights: the next turn is answered by the
+            // model the client names now.
+            const sessionId = String(params?.sessionId ?? '');
+            const known = await sessionOf(sessionId);
+            if (!known) return unknownSession(id, sessionId);
+            const wanted = typeof params?.model === 'string' ? params.model.trim() : '';
+            if (!wanted) {
+                return errorOf(id, ACP_ERROR.invalidParams, 'The model is needed.');
+            }
+            const answer = await store.setModel?.(sessionId, wanted);
+            if (!answer) {
+                return errorOf(id, ACP_ERROR.invalidParams, 'The session does not take a model.');
+            }
+            return resultOf(id, { model: String(answer) });
+        }
+
         // The file system of the client is NOT a method the client sends us: it is a method
         // **we** send to the client. The protocol puts the file system of the client on
         // its side: the editor has the unsaved buffer, and the agent asks it for the file.
