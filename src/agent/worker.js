@@ -24,6 +24,7 @@
  * @ai.hint io
  */
 
+import { randomUUID } from 'node:crypto';
 import { readSharedBlock } from '@u2ai/shared/shared';
 
 /**
@@ -242,6 +243,10 @@ export async function runServerCycle({ spec: rawSpec, client = null, onCall = nu
     const goal = spec.goal;
     const name = textOf(rawSpec?.name) || role || 'worker';
     const texts = serverSpecTexts(spec);
+    // **The session of the worker.** The turns of one worker are one dialog, and the
+    // provider groups them by the id. The parent may name the session — then the whole
+    // workflow of the parent is one group — and a worker that is given none makes its own.
+    const sessionId = textOf(rawSpec?.sessionId).trim().slice(0, 256) || randomUUID();
 
     if (!goal) {
         return {
@@ -329,6 +334,7 @@ export async function runServerCycle({ spec: rawSpec, client = null, onCall = nu
                 store: false,
                 signal,
                 effort: spec.model.effort,
+                sessionId,
             });
 
             const calls = modelCalls(answerOfTurn);

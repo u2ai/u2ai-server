@@ -62,6 +62,7 @@ test('the group of the house is a list of members with the limits of their conte
         'minimax/minimax-m3.1-flash',
         'z-ai/glm-5.3-flashx',
         'deepseek/deepseek-v4.1-flash',
+        'qwen/qwen4-35b-a3b',
     ]);
     assert.equal(members[1].maxContext, 100_000);
     assert.equal(members[0].maxContext, null);

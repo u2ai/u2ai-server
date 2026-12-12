@@ -349,7 +349,12 @@ test('the agent answers the runs of the clients of the bus', async () => {
     const socket = hub.connect({ send: (frame) => frames.push(frame), close: () => {} });
     await hub.receive(socket, { type: 'hello', role: 'client', token: TOKEN });
     await hub.receive(socket, { type: 'start', command: 'ask', prompt: 'the question' });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The run goes on its own thread: the test waits for its end instead of guessing how
+    // long it takes — a fixed pause fails as soon as the machine is busy.
+    for (let waited = 0; waited < 5000; waited += 5) {
+        if (frames.some((frame) => frame.type === 'run.ended')) break;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
 
     const events = frames.filter((frame) => frame.type === 'run.event').map((frame) => frame.event);
     assert.ok(events.some((event) => event.type === 'text.delta' && event.text === 'the answer'));

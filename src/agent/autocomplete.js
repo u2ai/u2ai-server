@@ -166,10 +166,43 @@ function windowBounds(lines, cursorLine, radius) {
 }
 
 /**
+ * The marker that stands in a line too big to travel.
+ * @param {number} index the index of the line in the document
+ * @returns {string}
+ * @ai.hint pure
+ */
+function omittedMarker(index) {
+    return `[line ${index + 1} omitted]`;
+}
+
+/**
+ * The size of a window **as it really travels**.
+ *
+ * A line bigger than `MAX_LINE_BYTES` never travels: it is replaced by its marker. So it
+ * costs a few bytes and not the megabytes it holds, and one such line far from the cursor
+ * must not shrink the whole window down to the line of the cursor — a minified bundle open
+ * next to the code would leave the model with nothing to look at.
+ * @param {string[]} lines
+ * @param {number} start the first line of the window
+ * @param {number} end the last line of the window
+ * @returns {number} the bytes of the rows of the window
+ * @ai.hint pure
+ */
+function windowBytes(lines, start, end) {
+    let bytes = 0;
+    for (let index = start; index <= end; index += 1) {
+        const size = Buffer.byteLength(lines[index] ?? '', 'utf8');
+        bytes += size > MAX_LINE_BYTES ? Buffer.byteLength(omittedMarker(index), 'utf8') : size;
+        if (index > start) bytes += 1;
+    }
+    return bytes;
+}
+
+/**
  * The window of the document that the model sees.
  *
  * A document of at most `maxContextBytes` goes whole. A bigger one goes as the lines
- * around the cursor: `line-200…line+50` at first, and less when even that does not fit
+ * around the cursor — `line-80…line+20` at first, and less when even that does not fit
  * into `maxFrameBytes`.
  *
  * @param {{ content?: string, cursor?: { line: number, character: number }, path?: string,
@@ -200,7 +233,9 @@ export function buildCompletionContext(input = {}) {
     let bounds = whole
         ? { start: 0, end: lines.length - 1 }
         : windowBounds(lines, cursor.line, radius);
-    while (!whole && Buffer.byteLength(lines.slice(bounds.start, bounds.end + 1).join('\n'), 'utf8') > maxFrameBytes) {
+    // The window shrinks while **what it sends** does not fit: an oversized line is already
+    // counted as its marker, so it never costs the window its radius.
+    while (!whole && windowBytes(lines, bounds.start, bounds.end) > maxFrameBytes) {
         const next = COMPLETION_WINDOWS.indexOf(radius) + 1;
         if (next >= COMPLETION_WINDOWS.length) break;
         radius = COMPLETION_WINDOWS[next];
@@ -213,7 +248,7 @@ export function buildCompletionContext(input = {}) {
         const line = lines[index];
         if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
             omittedLines.push(index);
-            rows.push(`[line ${index + 1} omitted]`);
+            rows.push(omittedMarker(index));
             continue;
         }
         if (index === cursor.line) {

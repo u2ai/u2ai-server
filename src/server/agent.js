@@ -702,6 +702,26 @@ export function createServerAgent({
     };
 
     /**
+     * The id of the session of a run, as the provider wants it.
+     *
+     * **The session is the run.** The requests of one run are one dialog, and the provider
+     * groups them by the id: RouterAI takes `session_id` (up to 256 characters) and names
+     * it as the id that groups the requests of a dialog or of an agent workflow. A run of
+     * the house has its own id, so the id of the run is the id of the session — and a
+     * caller that names its own session wins.
+     *
+     * @param {object} run the run of the bus, or the run of a session of the protocol
+     * @returns {string|null} the id of the session, or null when the run has none
+     * @ai.hint pure
+     */
+    const sessionIdOf = (run) => {
+        const named = typeof config?.sessionId === 'string' && config.sessionId.trim() ? config.sessionId.trim() : null;
+        if (named) return named.slice(0, 256);
+        const id = typeof run?.id === 'string' && run.id.trim() ? run.id.trim() : null;
+        return id ? id.slice(0, 256) : null;
+    };
+
+    /**
      * Ask the model once and return the answer.
      * @param {object} run
      * @param {{ input: object[], tools: object[], system: string, signal: AbortSignal|null }} options
@@ -730,6 +750,10 @@ export function createServerAgent({
                 : null,
             effort: config?.reasoning?.effort ?? null,
             summary: config?.reasoning?.summary ?? null,
+            // **The session of the run.** The requests of one run share the id, so the
+            // provider groups them. The run of the house has its own id — and the
+            // conversation of the client is the conversation of the run.
+            sessionId: sessionIdOf(run),
             stream: true,
             signal,
             onEvent: (event) => {

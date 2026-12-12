@@ -64,11 +64,13 @@ test('the events of a run carry the names the client reads', () => {
     }
 });
 
-test('the window of the cursor has seven radii', () => {
-    assert.deepEqual(completionWindowLines(0), [200, 50]);
-    assert.deepEqual(completionWindowLines(1), [100, 25]);
-    assert.deepEqual(completionWindowLines(6), [0, 0]);
-    assert.deepEqual(completionWindowLines(99), [200, 50]);
+test('the window of the cursor has the radii of the house', () => {
+    // The window is small on purpose: a completion is asked on every pause of the typing,
+    // and every line of the window is paid for hundreds of times a day.
+    assert.deepEqual(completionWindowLines(0), [80, 20]);
+    assert.deepEqual(completionWindowLines(1), [40, 10]);
+    assert.deepEqual(completionWindowLines(5), [0, 0]);
+    assert.deepEqual(completionWindowLines(99), [80, 20]);
 });
 
 test('a frame of the client is read', () => {
@@ -233,12 +235,18 @@ test('a big document is cut around the cursor', () => {
 });
 
 test('the window shrinks until the frame fits', () => {
-    const line = 'x'.repeat(200_000);
-    const content = [line, line, line, line, line].join('\n');
-    const result = buildCompletionFrame({ id: 'c1', content, cursor: { line: 2, character: 0 } });
+    // The lines are long, but the line of the cursor still fits: the window shrinks around
+    // it instead of refusing the request.
+    const line = 'x'.repeat(8_000);
+    const content = Array.from({ length: 20 }, () => line).join('\n');
+    const result = buildCompletionFrame({ id: 'c1', content, cursor: { line: 10, character: 0 } });
+    assert.ok(result.frame, 'the window shrinks instead of refusing');
     assert.ok(result.frame.content.length < content.length);
     assert.ok(Buffer.byteLength(JSON.stringify(result.frame), 'utf8') <= MAX_COMPLETION_FRAME_BYTES);
-    assert.ok(result.frame.content.split('\n').length < 5);
+    const rows = result.frame.content.split('\n').length;
+    assert.ok(rows < 20);
+    // The line of the cursor is never dropped: a request without it is useless.
+    assert.ok(result.frame.cursor.line >= 0 && result.frame.cursor.line < rows);
 });
 
 test('a line of the cursor that is too long is refused', () => {

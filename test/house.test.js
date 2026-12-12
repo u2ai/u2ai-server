@@ -195,8 +195,11 @@ test('the run signs the state and the contract at once', async () => {
 test('a run that cannot sign the contract warns and goes on', async () => {
     const { root, cleanup } = await project();
     try {
-        // The contract of the project is a directory: the write of it cannot succeed.
+        // The contract of the project is a directory with something in it: the write of it
+        // cannot succeed. (An **empty** directory is not a portable obstacle: some file
+        // systems happily rename a file over an empty directory.)
         await mkdir(manifestPath(root), { recursive: true });
+        await writeFile(path.join(manifestPath(root), 'keep.txt'), 'not the contract');
         const answer = await signRun(root, 'run-8', { changes: [{ op: 'create', path: 'a.js' }] });
         assert.equal(answer.ok, false);
         assert.ok(answer.error, 'the failure has no reason');

@@ -23,6 +23,7 @@
  * @ai.hint io
  */
 
+import { randomUUID } from 'node:crypto';
 import { parseResponse, textPart } from '@u2ai/shared/openai-responses';
 import { assetPart, scrubDataUrls } from '@u2ai/shared/data-urls';
 import { resolveModelRef, rankPath } from '@u2ai/shared/model-refs';
@@ -193,9 +194,11 @@ async function callRoleTool(name, args, { root, config = null, signal = null, pr
  *           proxy?: object|null, subagent?: Function|null,
  *           model?: string|null, effort?: string|null, summary?: string|null,
  *           temperature?: number|null, maxOutputTokens?: number|null, instructions?: string|null,
- *           maxTurns?: number|null, signal?: AbortSignal|null, onEvent?: Function|null }} options
+ *           maxTurns?: number|null, signal?: AbortSignal|null, onEvent?: Function|null,
+ *           sessionId?: string|null }} options
  *   `subagent` runs the hand-over to a sub-agent: it takes the arguments of the call and
- *   answers with the report of the sub-agent.
+ *   answers with the report of the sub-agent. `sessionId` groups the requests of the role
+ *   for the provider; a role that is given none makes a session of its own.
  * @returns {(request: object) => Promise<object>}
  * @exports
  * @ai.hint io
@@ -216,9 +219,14 @@ export function createRoleAsk({
     maxTurns = null,
     signal = null,
     onEvent = null,
+    sessionId = null,
 } = {}) {
     if (!client?.responses?.create) throw new Error('The role needs an API client.');
     const limit = Number.isSafeInteger(maxTurns) && maxTurns > 0 ? maxTurns : 24;
+    // **The session of the role.** The turns of one role are one dialog, and the provider
+    // groups them by the id. The caller may name the session — then the whole workflow of
+    // the caller is one group — and a role that is given none makes its own.
+    const session = (typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : randomUUID()).slice(0, 256);
     const definitions = [
         ...toolDefinitions(tools),
         ...(Array.isArray(proxy?.tools) ? proxy.tools : []),
@@ -226,14 +234,16 @@ export function createRoleAsk({
 
     /**
      * One request of the role: the model, the tools, the schema.
-     * @param {{ prompt: string, schema?: object|null, schemaName?: string, strict?: boolean }} request
+     * @param {{ prompt: string, schema?: object|null, schemaName?: string, strict?: boolean,
+     *           sessionId?: string|null }} request
      * @returns {Promise<{ text: string, data: object|null, toolCalls: object[], turns: number,
      *           usage: object|null, limitReached: boolean, raw: object|null }>}
      * @ai.hint io
      */
-    return async function ask({ prompt, schema = null, schemaName = 'response', strict = true } = {}) {
+    return async function ask({ prompt, schema = null, schemaName = 'response', strict = true, sessionId: asked = null } = {}) {
         const input = [{ role: 'user', content: [textPart(String(prompt ?? ''))] }];
         const calls = [];
+        const sessionOfAsk = (typeof asked === 'string' && asked.trim() ? asked.trim() : session).slice(0, 256);
         for (let turn = 1; turn <= limit; turn += 1) {
             const raw = await client.responses.create({
                 model,
@@ -250,6 +260,7 @@ export function createRoleAsk({
                 maxOutputTokens,
                 signal,
                 onEvent,
+                sessionId: sessionOfAsk,
             });
             const parsed = parseResponse(raw, { schemaName });
             const toolCalls = parsed.toolCalls ?? [];
