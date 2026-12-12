@@ -1019,6 +1019,8 @@ ai-serve pm2 status
 ai-serve status            # the address and the token: an editor on another machine needs both
 ```
 
+PM2 starts the entry of the package with node itself (`node bin/ai-serve.js serve --headless …`); the npm shims of Windows are not used, and `pm2 start npm …` cannot work there — PM2 forks `npm.cmd` as a JavaScript file. The command prints the line it runs before it runs it.
+
 With `--host 0.0.0.0` (or `server.host` in the configuration, `AI_SERVE_HOST`) the server
 answers on the network, and the token of `serve.json` is the only key — it must not be
 shared. An editor in a Linux window over Remote-SSH connects to it with `vext.agent.host`

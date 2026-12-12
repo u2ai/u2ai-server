@@ -502,7 +502,7 @@ export const TOOL_SPECS = Object.freeze({
             + 'stdout and stderr, like run_command.',
         parameters: schema({
             host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
-            command: str('The program to run on that machine: uname, git, npm, node, systemctl, …'),
+            command: str('The program to run on that machine: uname, git, node, python3, systemctl, …'),
             args: {
                 type: 'array',
                 items: str('One argument of the program; a text with spaces is one argument.'),

@@ -10,9 +10,12 @@
  *
  *   The command is a thin hand to PM2: the name of the process, the entry of the server,
  *   the working directory, the interpreter of this very Node.js, and the arguments of
- *   `serve`. A process of PM2 has no terminal, so the server takes the headless path
- *   itself. The record of the running server (`~/.ai-serve/serve.json`) is the same, and
- *   the editor connects to it the way it connects to a server it started.
+ *   `serve`. **No npm is involved**: PM2 starts `bin/ai-serve.js` with node, and the npm
+ *   shims of Windows (`ai-serve.cmd`) are not used at all. `pm2 start npm …` is not an
+ *   option on Windows — PM2 forks `npm.cmd` as a JavaScript file, and it is a batch file.
+ *   A process of PM2 has no terminal, so the server takes the headless path itself. The
+ *   record of the running server (`~/.ai-serve/serve.json`) is the same, and the editor
+ *   connects to it the way it connects to a server it started.
  *
  *   ```
  *   ai-serve pm2 start --name ai-serve --port 8765 --host 0.0.0.0
@@ -147,15 +150,22 @@ export async function commandPm2(opts, exit = { ok: 0, failure: 1, usage: 2 }) {
         }
     })();
 
+    // The command is printed before it runs: the user has to see that PM2 starts the
+    // **entry of the package with node**, and not an npm shim. `pm2 start npm` cannot
+    // work on Windows — PM2 forks `npm.cmd` as a JavaScript file and it is a batch file.
+    console.log(`pm2 ${list.join(' ')}`);
     const out = await runProgram({ file: 'pm2', args: list, cwd: process.cwd(), timeoutMs: 120_000, maxOutputBytes: 512 * 1024 });
     if (out.error) {
-        console.error(out.error.includes('ENOENT') ? 'pm2 is not installed on this machine: npm install -g pm2' : out.error);
+        console.error(out.error.includes('ENOENT')
+            ? 'pm2 does not answer in the PATH of this machine: install PM2 the way this machine installs its programs, and make sure `pm2` runs in a terminal.'
+            : out.error);
         return exit.failure;
     }
     if (out.stdout) console.log(out.stdout);
     if (out.stderr) console.error(out.stderr);
     if (action === 'start' && out.exitCode === 0) {
-        console.log(`The server is a service of PM2 now (${name}). Its address is in ~/.ai-serve/serve.json; \`ai-serve status\` prints it with the token.`);
+        console.log(`The server is a service of PM2 now (${name}): node ${ENTRY} ${args.join(' ')}.`);
+        console.log('Its address is in ~/.ai-serve/serve.json; `ai-serve status` prints it with the token.');
     }
     return out.exitCode === 0 ? exit.ok : exit.failure;
 }
