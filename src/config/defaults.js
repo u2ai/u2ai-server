@@ -159,6 +159,8 @@ export const defaults = {
     memory: true,
     /** Make pictures with the `ai-image` CLI of the house. */
     images: true,
+    /** Work on the machines of the user over SSH: files, commands, tunnels and mounts. */
+    remote: true,
     /** Let the tools write; when false the service is read-only. */
     allowWrite: true,
     /** Let the tools run commands; when false the terminal is off. */
@@ -205,7 +207,14 @@ export const defaults = {
   // --- server ---------------------------------------------------------------
   /** The bus and the HTTP bridge. */
   server: {
-    /** The interface to listen on. Only 127.0.0.1 until the remote stage. */
+    /**
+     * The interface to listen on.
+     *
+     * `127.0.0.1` keeps the server to this machine. Another address (`0.0.0.0` for every
+     * interface, or the address of the machine in the local network) lets an editor on
+     * another machine — a Linux window over Remote-SSH, a second computer — reach the
+     * server; the token of `serve.json` is then the only key, so it must not be shared.
+     */
     host: '127.0.0.1',
     /** The port; 0 picks a free one. */
     port: 0,
@@ -287,6 +296,18 @@ export const defaults = {
    * Entry: { name, url, token }.
    */
   services: [],
+
+  // --- remotes --------------------------------------------------------------
+  /**
+   * The machines of the user the agent may work on over SSH.
+   *
+   * The hosts of `~/.ssh/config` are known without an entry here; an entry names a host
+   * the agent may not leave (`root`), and the parameters the file of the user does not
+   * hold. The keys and the agent of the machine are used — a password is never stored.
+   *
+   * Entry: { name, host?, user?, port?, root?, identityFile?, acceptUnknownHost?, strictHostKeyChecking? }.
+   */
+  remotes: [],
 
   // --- the house of the run ----------------------------------------------------
   /**

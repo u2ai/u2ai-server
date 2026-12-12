@@ -46,6 +46,9 @@ ai-serve --help
 | `ai-serve services [list\|add\|add-mcp\|remove]` | The outside services: their state, their addresses, their tokens. |
 | `ai-serve config` | The resolved configuration, with the secrets shortened. |
 | `ai-serve doctor` | The check of the environment: Node.js, the home directory, the configuration, the key, the port, the services. |
+| `ai-serve status` | The running server: its address and its token. An editor on another machine needs both. |
+| `ai-serve pm2 <start\|stop\|restart\|status\|logs\|delete\|save\|ecosystem>` | The server as a service of the machine, kept alive by PM2. |
+| `ai-serve serve [--port n] [--host addr]` | The address to listen on: `127.0.0.1` by default, another interface for another machine. |
 
 The exit codes are `0` (done), `1` (a failure), `2` (a usage error) and `130` (interrupted).
 
@@ -970,6 +973,56 @@ catalog stays.
 
 `ai-serve services` shows the state of everything: `running`, `stopped`, `configured`,
 `disabled` or `error`.
+
+---
+
+## The machines of the user (SSH)
+
+The agent may work on another machine over the SSH the user already has — the same
+`~/.ssh/config`, the same keys and agent, the same `known_hosts`. The tools are the
+`ssh_*` family of the catalog (the group `remote`, the flag `tools.remote`):
+
+| Tool | What it does |
+|---|---|
+| `ssh_hosts` | The machines the agent may name: the entries of `remotes` and the hosts of `~/.ssh/config`. |
+| `ssh_run` | A program and its arguments on that machine, quoted for the shell of POSIX (`bash -lc "<line>"` for a shell line). |
+| `ssh_read_file`, `ssh_list_files`, `ssh_search_files` | The files of that machine, the way the local tools read them. |
+| `ssh_write_file`, `ssh_replace_in_file`, `ssh_delete_file`, `ssh_make_directory`, `ssh_copy_path` | The changes there, atomic and inside the root of the host. |
+| `ssh_transfer` | One file between the project and that machine. |
+| `ssh_tunnel` | A port of that machine opened here: a browser with the debugging port, an inspector of Node.js, a dev server on its loopback. |
+| `ssh_mount` | A directory of that machine as a directory (or a disk) of this one, with `sshfs` or `rclone`. |
+
+The rules are the rules of the house: the access of the shared package
+(`@u2ai/shared/remote`) is the same facade the local tools use, with a backend that speaks
+SFTP and an exec channel, so the paths may not leave the root, the secret files are
+refused and a write is atomic. The root of a host is the `root` of its entry, or the home
+directory of the remote user.
+
+```json
+{
+  "remotes": [
+    { "name": "linux", "host": "192.168.0.200", "user": "u2re-dev", "root": "/home/u2re-dev/TestDir" }
+  ]
+}
+```
+
+A password is never stored in the configuration: the agent of the machine and the identity
+files of `~/.ssh/config` are used. An unknown key of a host is let in only when the
+configuration says so (`StrictHostKeyChecking no` / `accept-new` in `~/.ssh/config`, or
+`acceptUnknownHost` in the entry); a key that replaced a known one is always refused.
+
+### The server as a service, and on another machine
+
+```bash
+ai-serve pm2 start --name ai-serve --port 8765 --host 0.0.0.0   # the server lives without an editor
+ai-serve pm2 status
+ai-serve status            # the address and the token: an editor on another machine needs both
+```
+
+With `--host 0.0.0.0` (or `server.host` in the configuration, `AI_SERVE_HOST`) the server
+answers on the network, and the token of `serve.json` is the only key — it must not be
+shared. An editor in a Linux window over Remote-SSH connects to it with `vext.agent.host`
+and `vext.agent.token`; the tools the editor holds still run in that window.
 
 ---
 

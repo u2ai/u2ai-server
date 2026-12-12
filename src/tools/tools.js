@@ -45,6 +45,21 @@ import { suggest } from './suggest.js';
 import { screenshotPage } from './browser.js';
 import { searchWeb } from './websearch.js';
 import { openBrowser, runBackground } from './devices.js';
+import {
+    sshHosts,
+    sshRun,
+    sshReadFile,
+    sshListFiles,
+    sshSearchFiles,
+    sshWriteFile,
+    sshReplaceInFile,
+    sshDeleteFile,
+    sshMakeDirectory,
+    sshCopyPath,
+    sshTransfer,
+    sshTunnel,
+    sshMount,
+} from './remote.js';
 import { callMemoryProgram, memoryArgs } from './memory.js';
 import { createCodeModeRunner } from '@u2ai/shared/agent-code-mode';
 import { repairProgram } from '@u2ai/shared/code-repair';
@@ -463,6 +478,189 @@ export const TOOL_SPECS = Object.freeze({
             },
         }, ['command']),
     },
+
+    // --- the machines of the user, over SSH -------------------------------------
+    ssh_hosts: {
+        category: 'read',
+        group: 'remote',
+        risk: 'low',
+        description: 'List the machines the agent may reach over SSH: the entries of `remotes` of the '
+            + 'configuration and the hosts of ~/.ssh/config of the user. Every other ssh_* tool names one '
+            + 'of these hosts in `host`. Call it first when the task is about another machine — a Linux '
+            + 'box, a server, a device — and use the local tools for the machine of the project.',
+        parameters: schema({}),
+    },
+    ssh_run: {
+        category: 'exec',
+        group: 'remote',
+        risk: 'high',
+        description: 'Run a program on a remote machine over SSH. The program and its arguments are '
+            + 'passed to the shell of that machine as a quoted line, so an argument with a space is one '
+            + 'argument; a shell line goes as command="bash", args=["-lc", "<the line>"]. The working '
+            + 'directory is relative to the root of the host, and the environment is the one of the login '
+            + 'of that machine (this is a Linux shell: bash, not PowerShell). The answer is the exit code, '
+            + 'stdout and stderr, like run_command.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            command: str('The program to run on that machine: uname, git, npm, node, systemctl, …'),
+            args: {
+                type: 'array',
+                items: str('One argument of the program; a text with spaces is one argument.'),
+                description: 'The arguments of the program, one string each.',
+            },
+            cwd: nullableStr('The directory of that machine to run in, relative to the root of the host (the root itself by default).'),
+            timeout_seconds: nullableInt('How long the command may take, in seconds (180 by default).'),
+        }, ['args', 'cwd', 'timeout_seconds']),
+    },
+    ssh_read_file: {
+        category: 'read',
+        group: 'remote',
+        risk: 'low',
+        description: 'Read a text file of a remote machine with numbered lines, the way read_file reads '
+            + 'the local one. The path is relative to the root of the host.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            path: str('The path of the file on that machine, relative to the root of the host.'),
+            start_line: nullableInt('The first line to read (1-based); the whole file by default.'),
+            end_line: nullableInt('The last line to read; the end of the file by default.'),
+        }, ['start_line', 'end_line']),
+    },
+    ssh_list_files: {
+        category: 'read',
+        group: 'remote',
+        risk: 'low',
+        description: 'The tree of a directory of a remote machine, the way list_files lists the local '
+            + 'one. The noisy folders (node_modules, .git, dist) are marked and not opened.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            path: nullableStr('The directory on that machine, relative to the root of the host (the root by default).'),
+            depth: nullableInt('How deep to walk (2 by default).'),
+            include_hidden: { type: 'boolean', description: 'Show the files whose name starts with a dot.' },
+        }, ['path', 'depth', 'include_hidden']),
+    },
+    ssh_search_files: {
+        category: 'read',
+        group: 'remote',
+        risk: 'low',
+        description: 'Find a text in the files of a remote machine: a plain, case-insensitive search '
+            + 'over the content of the text files, answered as `path:line: text`. It is not a regular '
+            + 'expression; for that, run grep with ssh_run.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            query: str('The text to find.'),
+            path: nullableStr('The directory to search in, relative to the root of the host (the root by default).'),
+            limit: nullableInt('The most matches to answer (60 by default).'),
+        }, ['path', 'limit']),
+    },
+    ssh_write_file: {
+        category: 'write',
+        group: 'remote',
+        risk: 'medium',
+        description: 'Write a text file on a remote machine, the way write_file writes the local one: '
+            + 'the parent directories are created, and the file is replaced as a whole. The path is '
+            + 'relative to the root of the host.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            path: str('The path of the file on that machine, relative to the root of the host.'),
+            content: str('The whole text of the file.'),
+            overwrite: { type: 'boolean', description: 'Replace the file when it is there (true by default).' },
+        }, ['overwrite']),
+    },
+    ssh_replace_in_file: {
+        category: 'write',
+        group: 'remote',
+        risk: 'medium',
+        description: 'Replace a text in a file of a remote machine, the way replace_in_file edits the '
+            + 'local one. The answer shows the place that changed, so the next edit needs no read.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            path: str('The path of the file on that machine, relative to the root of the host.'),
+            search: str('The text to find, exactly as it is in the file.'),
+            replacement: str('The text to put in its place.'),
+            all: { type: 'boolean', description: 'Replace every occurrence (the first one by default).' },
+        }, ['all']),
+    },
+    ssh_delete_file: {
+        category: 'write',
+        group: 'remote',
+        risk: 'high',
+        description: 'Delete a file of a remote machine. It deletes one file, not a directory and not a tree.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            path: str('The path of the file on that machine, relative to the root of the host.'),
+        }),
+    },
+    ssh_make_directory: {
+        category: 'write',
+        group: 'remote',
+        risk: 'low',
+        description: 'Create a directory on a remote machine; the parents are created too.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            path: str('The path of the directory on that machine, relative to the root of the host.'),
+        }),
+    },
+    ssh_copy_path: {
+        category: 'write',
+        group: 'remote',
+        risk: 'medium',
+        description: 'Copy a file or a tree on a remote machine. The destination must not exist; to '
+            + 'replace a file that is there, delete it first.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            source: str('The path of the file or the directory on that machine.'),
+            destination: str('The path of the copy on that machine.'),
+        }),
+    },
+    ssh_transfer: {
+        category: 'write',
+        group: 'remote',
+        risk: 'medium',
+        description: 'Move one file between the machine of the project and a remote machine: `upload` '
+            + 'sends a file of the project there, `download` brings a file of that machine into the '
+            + 'project. The local path is inside the project, the remote path inside the root of the '
+            + 'host; one file of a few megabytes at most — for a tree, mount the disk with ssh_mount.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            direction: { type: 'string', enum: ['upload', 'download'], description: 'upload: project → machine; download: machine → project.' },
+            local_path: str('The path in the project.'),
+            remote_path: str('The path on that machine, relative to the root of the host.'),
+        }),
+    },
+    ssh_tunnel: {
+        category: 'exec',
+        group: 'remote',
+        risk: 'medium',
+        description: 'Open a port of a remote machine on this one, through SSH: a browser with the '
+            + 'debugging port (9222), an inspector of Node.js (9229), a dev server that listens on the '
+            + 'loopback of that machine. The answer is the local address to use with the tools of the '
+            + 'house (screenshot, browser_open, the devtools). The tunnel stays open until the server '
+            + 'stops; call it with close=true to close the tunnels of the host.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            remote_host: nullableStr('The address on that machine (127.0.0.1 by default).'),
+            remote_port: nullableInt('The port on that machine to reach (9222 for a browser, 9229 for an inspector).'),
+            local_port: nullableInt('The port on this machine (a free one by default).'),
+            close: { type: 'boolean', description: 'Close the tunnels of the host instead of opening one.' },
+        }, ['remote_host', 'remote_port', 'local_port', 'close']),
+    },
+    ssh_mount: {
+        category: 'exec',
+        group: 'remote',
+        risk: 'high',
+        description: 'Mount a directory of a remote machine as a directory (or a disk) of this machine '
+            + 'with sshfs or rclone, so the files of that machine are ordinary files here: any tool of '
+            + 'the house reads and writes them. Use it for a tree, for a big file, or for a tool that '
+            + 'needs real paths; for one file the ssh_* tools are enough. action="list" shows the mounts, '
+            + 'action="unmount" takes one away.',
+        parameters: schema({
+            host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
+            action: { type: 'string', enum: ['mount', 'unmount', 'list'], description: 'What to do (mount by default).' },
+            remote_path: nullableStr('The directory on that machine to mount (the home directory by default).'),
+            mount_point: nullableStr('Where to mount it: a directory on Linux, a letter of a disk (Z:) on Windows; a free one by default on Windows.'),
+            backend: nullableStr('The program that mounts: sshfs-win, sshfs or rclone (the one that is installed by default).'),
+        }, ['action', 'remote_path', 'mount_point', 'backend']),
+    },
 });
 
 /** The names of the tools of the package. */
@@ -614,6 +812,19 @@ async function stateOf(root, file, title, options = {}) {
         case 'read_skill': return `read the skill ${args.name ?? ''}`.trim();
         case 'subagent': return `handed work to the sub-agent ${args.role ?? ''}`.trim();
         case 'ai_image': return `made a picture with ${args.command ?? 'ai-image'}`;
+        case 'ssh_hosts': return `listed ${data?.hosts?.length ?? 0} host(s)`;
+        case 'ssh_run': return `ran ${data?.command ?? 'the command'} on ${data?.host ?? 'the host'}`;
+        case 'ssh_read_file': return rel ? `read ${data?.host ?? 'the host'}:${rel}` : 'read the file of the host';
+        case 'ssh_list_files': return rel ? `listed ${data?.host ?? 'the host'}:${rel}` : 'listed the files of the host';
+        case 'ssh_search_files': return `searched ${data?.host ?? 'the host'} for ${args.query ?? ''}`.trim();
+        case 'ssh_write_file': return rel ? `${data?.created ? 'created' : 'wrote'} ${data?.host ?? 'the host'}:${rel}` : 'wrote the file of the host';
+        case 'ssh_replace_in_file': return rel ? `edited ${data?.host ?? 'the host'}:${rel}` : 'edited the file of the host';
+        case 'ssh_delete_file': return rel ? `deleted ${data?.host ?? 'the host'}:${rel}` : 'deleted the file of the host';
+        case 'ssh_make_directory': return rel ? `created the directory ${data?.host ?? 'the host'}:${rel}` : 'created the directory of the host';
+        case 'ssh_copy_path': return `copied ${data?.host ?? 'the host'}:${data?.source ?? ''} to ${data?.destination ?? ''}`.trim();
+        case 'ssh_transfer': return `${data?.direction ?? 'moved'} ${data?.local ?? ''} and ${data?.host ?? 'the host'}:${data?.remote ?? ''}`.trim();
+        case 'ssh_tunnel': return data?.url ? `opened the tunnel ${data.url} to ${data.host}` : `closed the tunnels of ${args.host ?? 'the host'}`;
+        case 'ssh_mount': return data?.mountPoint ? `mounted ${data.host}:${data.remotePath} at ${data.mountPoint}` : `the mounts: ${data?.mounts?.length ?? 0}`;
         default: return `ran ${name}`;
     }
 }
@@ -638,6 +849,20 @@ function toolChanges(name, data) {
             return rel ? [{ op: 'create', path: rel }] : [];
         case 'copy_path':
             return typeof data?.destination === 'string' ? [{ op: 'create', path: data.destination }] : [];
+        // The files of another machine: the path carries the machine, or the editor would
+        // look for the file here.
+        case 'ssh_write_file':
+            return rel ? [{ op: data?.created ? 'create' : 'overwrite', path: `${data?.host ?? ''}:${rel}` }] : [];
+        case 'ssh_replace_in_file':
+            return rel ? [{ op: 'edit', path: `${data?.host ?? ''}:${rel}` }] : [];
+        case 'ssh_delete_file':
+            return rel ? [{ op: 'delete', path: `${data?.host ?? ''}:${rel}` }] : [];
+        case 'ssh_make_directory':
+            return rel ? [{ op: 'create', path: `${data?.host ?? ''}:${rel}` }] : [];
+        case 'ssh_copy_path':
+            return typeof data?.destination === 'string' ? [{ op: 'create', path: `${data?.host ?? ''}:${data.destination}` }] : [];
+        case 'ssh_transfer':
+            return typeof data?.local === 'string' ? [{ op: 'create', path: data.local }] : [];
         default:
             return [];
     }
@@ -715,8 +940,9 @@ export async function executeToolRequest(name, args = {}, {
     } catch (error) {
         // **Провал — с тем, что там.** Провалившаяся запись знает, что в файле: дом
         // читает файл и говорит модели, что в нём. Модель повторяет правку с точным
-        // текстом — и не читает файл снова.
-        const state = WRITE_TOOLS.has(tool) && typeof args?.path === 'string' && args.path.trim()
+        // текстом — и не читает файл снова. Файл другой машины сюда не относится: его
+        // состояние лежит не на этом диске.
+        const state = WRITE_TOOLS.has(tool) && !tool.startsWith('ssh_') && typeof args?.path === 'string' && args.path.trim()
             ? await stateOf(root, args.path, 'The file as it is')
             : '';
         return fail(error?.message ?? String(error), null, state);
@@ -814,6 +1040,7 @@ const GROUP_FLAGS = Object.freeze({
     memory: 'memory',
     code_mode: 'code_mode',
     images: 'images',
+    remote: 'remote',
 });
 
 /**
@@ -1285,6 +1512,81 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             });
             return { text: started.text, data: started };
         },
+        ssh_hosts: () => sshHosts({ config }),
+        ssh_run: () => sshRun({
+            config,
+            host: params.host,
+            command: params.command,
+            args: params.args ?? [],
+            cwd: params.cwd ?? null,
+            timeoutMs: params.timeout_seconds ? params.timeout_seconds * 1000 : (limits.commandTimeoutMs ?? 180_000),
+            signal,
+        }),
+        ssh_read_file: () => sshReadFile({
+            config,
+            host: params.host,
+            path: params.path,
+            startLine: params.start_line ?? null,
+            endLine: params.end_line ?? null,
+            maxBytes: limits.maxFileReadBytes ?? 256 * 1024,
+        }),
+        ssh_list_files: () => sshListFiles({
+            config,
+            host: params.host,
+            path: params.path ?? '.',
+            depth: params.depth ?? 2,
+            includeHidden: params.include_hidden ?? false,
+        }),
+        ssh_search_files: () => sshSearchFiles({
+            config,
+            host: params.host,
+            query: params.query,
+            path: params.path ?? '.',
+            limit: params.limit ?? 60,
+        }),
+        ssh_write_file: () => sshWriteFile({
+            config,
+            host: params.host,
+            path: params.path,
+            content: params.content,
+            overwrite: params.overwrite ?? true,
+            maxBytes: limits.maxWriteBytes ?? 4 * 1024 * 1024,
+        }),
+        ssh_replace_in_file: () => sshReplaceInFile({
+            config,
+            host: params.host,
+            path: params.path,
+            search: params.search,
+            replacement: params.replacement,
+            all: params.all ?? false,
+        }),
+        ssh_delete_file: () => sshDeleteFile({ config, host: params.host, path: params.path }),
+        ssh_make_directory: () => sshMakeDirectory({ config, host: params.host, path: params.path }),
+        ssh_copy_path: () => sshCopyPath({ config, host: params.host, source: params.source, destination: params.destination }),
+        ssh_transfer: () => sshTransfer({
+            config,
+            host: params.host,
+            direction: params.direction,
+            localPath: params.local_path,
+            remotePath: params.remote_path,
+            root,
+        }),
+        ssh_tunnel: () => sshTunnel({
+            config,
+            host: params.host,
+            remoteHost: params.remote_host ?? '127.0.0.1',
+            remotePort: params.remote_port ?? null,
+            localPort: params.local_port ?? null,
+            close: params.close ?? false,
+        }),
+        ssh_mount: () => sshMount({
+            config,
+            host: params.host,
+            action: params.action ?? 'mount',
+            remotePath: params.remote_path ?? '/',
+            mountPoint: params.mount_point ?? null,
+            backend: params.backend ?? null,
+        }),
     }[name]();
 
     // **Данные — это данные.** Инструмент, который отдаёт и текст, и данные, отдаёт

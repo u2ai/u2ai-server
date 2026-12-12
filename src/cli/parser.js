@@ -25,6 +25,8 @@ export function parseArgv(argv) {
     const parsed = parseArgs({
         options: {
             port: { type: 'string' },
+            host: { type: 'string' },
+            name: { type: 'string' },
             cwd: { type: 'string' },
             config: { type: 'string', short: 'c' },
             file: { type: 'string', short: 'f' },
@@ -68,6 +70,8 @@ export function parseArgv(argv) {
         command,
         positionals,
         port: parsed.values.port ?? null,
+        host: parsed.values.host ?? null,
+        name: parsed.values.name ?? null,
         cwd: parsed.values.cwd ?? null,
         configPath: parsed.values.config ?? null,
         file: parsed.values.file ?? null,

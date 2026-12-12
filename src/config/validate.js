@@ -14,6 +14,11 @@ import { defaults, ROLE_FIELDS } from './defaults.js';
 import { isRecord } from '@u2ai/shared/config-merge';
 import { familyName, groupName } from '@u2ai/shared/model-refs';
 
+/** The fields of one entry of `remotes`. */
+const REMOTE_FIELDS = Object.freeze([
+    'name', 'host', 'user', 'port', 'root', 'identityFile', 'acceptUnknownHost', 'strictHostKeyChecking',
+]);
+
 /**
  * Check that a reference to a family or a group names one that exists.
  * @param {unknown} ref the reference: a model, `family:<name>` or `group:<name>`
@@ -222,6 +227,31 @@ function validateService(service, where, fail) {
 }
 
 /**
+ * Validate one remote machine: a host the agent may reach over SSH.
+ *
+ * The host is named by `name` or by `host`; everything else is optional, and an unknown
+ * field is refused so a typo does not become a silent default.
+ * @param {unknown} remote
+ * @param {string} where
+ * @param {(message: string) => never} fail
+ */
+function validateRemote(remote, where, fail) {
+  if (!isRecord(remote)) fail(`${where}: объект`);
+  const hasName = typeof remote.name === 'string' && remote.name.trim();
+  const hasHost = typeof remote.host === 'string' && remote.host.trim();
+  if (!hasName && !hasHost) fail(`${where}: нужен name или host`);
+  for (const key of Object.keys(remote)) {
+    if (!REMOTE_FIELDS.includes(key)) fail(`${where}.${key}: неизвестное поле (допустимо: ${REMOTE_FIELDS.join(', ')})`);
+  }
+  if (remote.user != null && (typeof remote.user !== 'string' || !remote.user.trim())) fail(`${where}.user: непустая строка или null`);
+  if (remote.port != null && !(Number.isSafeInteger(remote.port) && remote.port > 0 && remote.port <= 65535)) fail(`${where}.port: 1..65535 или null`);
+  if (remote.root != null && (typeof remote.root !== 'string' || !remote.root.startsWith('/'))) fail(`${where}.root: абсолютный путь POSIX или null`);
+  if (remote.identityFile != null && (typeof remote.identityFile !== 'string' || !remote.identityFile.trim())) fail(`${where}.identityFile: непустая строка или null`);
+  if (remote.acceptUnknownHost != null && typeof remote.acceptUnknownHost !== 'boolean') fail(`${where}.acceptUnknownHost: true | false`);
+  if (remote.strictHostKeyChecking != null && typeof remote.strictHostKeyChecking !== 'string') fail(`${where}.strictHostKeyChecking: строка или null`);
+}
+
+/**
  * Throw when any merged value is outside the accepted enums and ranges.
  * @param {object} config
  * @returns {void}
@@ -360,6 +390,9 @@ export function validateConfig(config) {
 
   if (!Array.isArray(c.services)) fail('services: массив сервисов');
   c.services.forEach((service, index) => validateService(service, `services[${index}]`, fail));
+
+  if (!Array.isArray(c.remotes)) fail('remotes: массив машин');
+  c.remotes.forEach((remote, index) => validateRemote(remote, `remotes[${index}]`, fail));
 
   if (!isRecord(c.roles)) fail('roles должен быть объектом');
   for (const [name, role] of Object.entries(c.roles)) {

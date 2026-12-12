@@ -18,6 +18,8 @@ export const COMMAND_NAMES = Object.freeze([
     'services',
     'config',
     'doctor',
+    'status',
+    'pm2',
     'stop',
 ]);
 
@@ -60,12 +62,21 @@ Commands:
                        'services remove <name>' takes one away.
   config               Print the resolved configuration.
   doctor               Check the environment: Node, config, keys, port, services.
+  status               Print the running server: its address and its token. An editor
+                       on another machine needs both (vext.agent.host, vext.agent.token).
+  pm2 <action>         Run the server as a service of the machine with PM2:
+                       start | stop | restart | status | logs | delete | save | ecosystem.
+                       'start' takes --name, --port, --host and --cwd; 'ecosystem' writes
+                       ~/.ai-serve/ecosystem.config.cjs for 'pm2 start' and 'pm2 save'.
   stop                 Stop the background programs of the machine: the external MCP
                        servers that live in the background and outlive the server that
                        started them. The record of them is in ~/.ai-serve/background.json.
 
 Options:
       --port <n>       The port to listen on (default: a free port).
+      --host <addr>    The interface to listen on (default: 127.0.0.1; 0.0.0.0 lets
+                       another machine — a Linux window over SSH — reach the server).
+      --name <name>    The name of the process of PM2 (default: ai-serve).
       --cwd <dir>      The working directory of the task.
       --role <name>    The role of the agent: analyzer, director, executor, tooler, suggester.
   -m, --model <id>      The model of the roles. May be a family of models (family:<name>) or

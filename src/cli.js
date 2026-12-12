@@ -16,10 +16,12 @@ import { parseArgv } from './cli/parser.js';
 import { checkNodeVersion } from './cli/compatibility.js';
 import { createPlainRenderer, createRenderer, detectMode } from './cli/renderer.js';
 import { runDoctor, formatDoctor } from './cli/doctor.js';
+import { commandPm2 } from './cli/pm2.js';
 import { loadConfig, redactConfig } from './config.js';
 import { readMcpFile, registerService, removeService, registerMcpServer, removeMcpServer } from './config/parser.js';
 import { defaultHome, homeConfigFile, homeMcpFile, serveFile } from './config/paths.js';
 import { backgroundFile, stopBackground } from './agent/background.js';
+import { closeRemote } from './agent/remote.js';
 import { killTreeByPid } from './tools/terminal.js';
 import { startServe, readServeRecord, pidAlive } from './server/serve.js';
 import { signRun } from './server/publish.js';
@@ -142,6 +144,8 @@ async function commandServe(opts, context = {}) {
     } catch (error) {
         return usage(error.message);
     }
+    // The address: the flag wins over the configuration, and the loopback is the default.
+    const host = String(opts.host ?? config.server?.host ?? '127.0.0.1').trim() || '127.0.0.1';
 
     const controller = new AbortController();
     const stop = () => controller.abort();
@@ -202,7 +206,7 @@ async function commandServe(opts, context = {}) {
             home: config.home,
             config,
             port,
-            host: config.server?.host ?? '127.0.0.1',
+            host,
             token,
             hub,
             onComplete,
@@ -246,6 +250,11 @@ async function commandServe(opts, context = {}) {
     console.log(`Complete: ${handle.complete}`);
     console.log(`MCP: ${handle.mcp}`);
     if (handle.file) console.log(`File: ${handle.file}`);
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') {
+        // The address is not the loopback: the server answers to the network, and the
+        // token of serve.json is the only key. It is said once, at the start.
+        console.log(`The server listens on ${host}: every machine that can reach it and has the token may use it.`);
+    }
     console.log('Press Ctrl+C to stop.');
 
     await new Promise((resolve) => {
@@ -261,8 +270,41 @@ async function commandServe(opts, context = {}) {
     // The proxy of the external MCP servers: the house lets the programs go — they are
     // services of the machine, and the command `stop` ends them later.
     await agent.close?.();
+    // The tunnels, the mounts and the connections to the machines of the user: a socket
+    // to another machine must not outlive the server.
+    await closeRemote().catch(() => {});
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
+    return EXIT.ok;
+}
+
+/**
+ * The `status` command: the running server — its address and its token.
+ *
+ * An editor on another machine needs both: the address to reach and the token to be let
+ * in. The token is a key, and it is printed as it is: the user asked for it on his own
+ * machine.
+ *
+ * @returns {Promise<number>}
+ * @ai.hint io
+ */
+async function commandStatus() {
+    const home = defaultHome(process.env);
+    const record = await readServeRecord(serveFile(home));
+    if (!record || !pidAlive(record.pid)) {
+        console.log('The server is not running.');
+        return EXIT.failure;
+    }
+    console.log(JSON.stringify({
+        pid: record.pid,
+        url: record.url,
+        httpURL: record.httpURL,
+        token: record.token,
+        protocol: record.protocol ?? null,
+        startedAt: record.startedAt ?? null,
+        mcp: record.mcp ?? null,
+        complete: record.complete ?? null,
+    }, null, 2));
     return EXIT.ok;
 }
 
@@ -1189,6 +1231,12 @@ export async function main(argv = process.argv.slice(2), { renderer: given = nul
     }
     if (opts.command === 'doctor') {
         return await commandDoctor(opts);
+    }
+    if (opts.command === 'status') {
+        return await commandStatus(opts);
+    }
+    if (opts.command === 'pm2') {
+        return await commandPm2(opts, EXIT);
     }
     if (opts.command === 'stop') {
         return await commandStop(opts);

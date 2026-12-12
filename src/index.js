@@ -368,6 +368,35 @@ export {
 } from './tools/terminal.js';
 export { assessCommandRisk, rewriteCommandText, guardCommandInput } from './tools/command-risk.js';
 export { createToolCache } from './tools/cache.js';
+export {
+    remoteHosts,
+    remoteTarget,
+    openRemote,
+    openTunnel,
+    closeTunnel,
+    listTunnels,
+    openMount,
+    closeMount,
+    listMounts,
+    closeRemote,
+} from './agent/remote.js';
+export {
+    sshHosts,
+    sshRun,
+    sshReadFile,
+    sshListFiles,
+    sshSearchFiles,
+    sshWriteFile,
+    sshReplaceInFile,
+    sshDeleteFile,
+    sshMakeDirectory,
+    sshCopyPath,
+    sshTransfer,
+    sshTunnel,
+    sshMount,
+} from './tools/remote.js';
+export { transferFile } from './tools/transfer.js';
+export { PM2_ACTIONS, commandPm2 } from './cli/pm2.js';
 export { FILE_COMMANDS_SCHEMA, CommandBatchError, executeFileCommands } from './tools/file-commands.js';
 export {
     INDEX_HTML_INLINE_BYTES,

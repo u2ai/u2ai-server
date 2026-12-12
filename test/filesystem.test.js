@@ -330,7 +330,7 @@ test('the copy refuses a tree with a secret', async () => {
 });
 
 test('the catalog holds the file system tools, the terminal ones and the context ones', () => {
-  assert.equal(TOOL_NAMES.length, 23);
+  assert.equal(TOOL_NAMES.length, 36);
   for (const name of TOOL_NAMES) assert.ok(TOOL_SPECS[name], name);
   assert.equal(toolCategory('write_file'), 'write');
   assert.equal(toolCategory('read_file'), 'read');
@@ -362,6 +362,17 @@ test('the catalog holds the file system tools, the terminal ones and the context
   assert.equal(toolCategory('ai_image'), 'write');
   assert.equal(toolRisk('ai_image'), 'medium');
   assert.equal(toolRisk('delete_file'), 'high');
+  // The machines of the user: the commands run there (exec), the files are read and
+  // written there the way they are read and written here.
+  assert.equal(toolCategory('ssh_hosts'), 'read');
+  assert.equal(toolCategory('ssh_run'), 'exec');
+  assert.equal(toolRisk('ssh_run'), 'high');
+  assert.equal(toolCategory('ssh_read_file'), 'read');
+  assert.equal(toolCategory('ssh_write_file'), 'write');
+  assert.equal(toolRisk('ssh_write_file'), 'medium');
+  assert.equal(toolRisk('ssh_delete_file'), 'high');
+  assert.equal(toolCategory('ssh_tunnel'), 'exec');
+  assert.equal(toolCategory('ssh_mount'), 'exec');
   assert.equal(toolCategory('nope'), null);
   assert.equal(describeTool('nope'), null);
   assert.match(describeTool('list_files').description, /List the files/);
@@ -371,7 +382,7 @@ test('the catalog holds the file system tools, the terminal ones and the context
 
 test('the definitions of the tools are ready for the request', () => {
   const defs = toolDefinitions();
-  assert.equal(defs.length, 23);
+  assert.equal(defs.length, 36);
   for (const def of defs) {
     assert.equal(def.type, 'function');
     assert.ok(def.name);

@@ -8,22 +8,52 @@
  *   than the limit of the protocol. Everything else — the frames of the bus, the token,
  *   the runs — belongs to the layers above.
  *
- *   The server listens on 127.0.0.1 only: the remote stage of the plan comes later and
- *   it has to bring its own authentication.
+ *   The server listens on the address it is given: `127.0.0.1` by default, another
+ *   interface when the configuration names one (`server.host`, `AI_SERVE_HOST`,
+ *   `--host`). An address that is not the loopback is reachable from the network, and the
+ *   token of the `hello` frame is then the only key — the remote stage of the plan.
  *
- * @depends node:http, node:events, node:crypto, shared/protocol
+ * @depends node:http, node:events, node:crypto, node:os, shared/protocol
  * @usedBy server/serve, server/u2ai
  * @exports MAX_FRAME_BYTES, WS_GUID, acceptKey, encodeWsFrame, listenWebSocket
  * @ai.tags websocket, http
  * @ai.hint io
+ * @changed 2026-12-13 Сервер слушает не только 127.0.0.1: адрес берётся из конфигурации.
  */
 
 import http from 'node:http';
+import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { MAX_FRAME_BYTES } from '../shared/protocol.js';
 
 export { MAX_FRAME_BYTES };
+
+/**
+ * The address a client may use to reach the server.
+ *
+ * A wildcard (`0.0.0.0`, `::`) is not an address a client can connect to: the first
+ * address of the machine in the local network is named instead. The loopback is always
+ * written as `127.0.0.1`, so the record of the server and the habits of the clients do
+ * not depend on how the interface was named.
+ *
+ * @param {string} host the interface the server listens on
+ * @returns {string}
+ * @ai.hint pure
+ */
+function advertisedHost(host) {
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return '127.0.0.1';
+    if (host !== '0.0.0.0' && host !== '::' && host !== '::0') return host;
+    for (const list of Object.values(os.networkInterfaces())) {
+        for (const item of list ?? []) {
+            if (item && item.family === 'IPv4' && !item.internal) return item.address;
+        }
+    }
+    return '127.0.0.1';
+}
+
+/** An IPv6 address in a URL is written in brackets. */
+const inUrl = (host) => (host.includes(':') ? `[${host}]` : host);
 
 /** The magic string of the handshake (RFC 6455). */
 export const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -267,7 +297,7 @@ export class WsConnection extends EventEmitter {
 }
 
 /**
- * Listen on 127.0.0.1 and accept the WebSocket upgrades.
+ * Listen on an address and accept the WebSocket upgrades.
  *
  * The HTTP requests that are not upgrades go to `onRequest`: the bridge and the tool list
  * live on the same port. `pingIntervalMs` of 0 disables the pings, `idleMs` of 0 disables
@@ -290,8 +320,8 @@ export function listenWebSocket({
     idleMs = 90_000,
     maxFrameBytes = MAX_FRAME_BYTES,
 } = {}) {
-    if (host !== '127.0.0.1' && host !== 'localhost') {
-        return Promise.reject(new Error('The server listens on 127.0.0.1 only.'));
+    if (typeof host !== 'string' || !host.trim()) {
+        return Promise.reject(new TypeError('The server needs the address to listen on.'));
     }
     if (typeof onConnection !== 'function') {
         return Promise.reject(new TypeError('The server needs a handler of the connections.'));
@@ -344,9 +374,10 @@ export function listenWebSocket({
         const onListening = () => {
             server.removeListener('error', onError);
             const address = server.address();
+            const name = inUrl(advertisedHost(host));
             resolve({
-                url: `ws://127.0.0.1:${address.port}`,
-                httpURL: `http://127.0.0.1:${address.port}`,
+                url: `ws://${name}:${address.port}`,
+                httpURL: `http://${name}:${address.port}`,
                 port: address.port,
                 host: address.address,
                 close: () => new Promise((done) => {
