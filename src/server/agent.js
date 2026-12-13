@@ -223,6 +223,12 @@ const RUN_INSTRUCTIONS = [
     // A framework the model does not know is a reason to read, not to ask the user to
     // change the system.
     'When a framework or a library is new to you (Svelte, Astro, a new version of anything), learn it yourself: read the installed skills (`read_skill`), the documentation (`fetch_url`, `web_search`) and the sources in the project. Never ask the user to change the system or its instructions for a framework — the system is not the thing to fix.',
+    // The wandering is not the work: a run that reads the sources of other packages and
+    // tries commands to see what happens spends its whole budget on looking.
+    'Do not wander: when the task is to write code, write it. Reading `node_modules`, trying commands to see what happens and collecting facts about the environment are not the work — the build and the tests are the check. A plan that has taken three turns must become files.',
+    // A file is on the disk only when a tool put it there. The text of a file in the
+    // thinking is not a file.
+    'A file exists only when `write_file` answered that it wrote it. The text of a file in your reasoning is not a file on the disk: never say that a file was created, changed or is there unless a tool confirmed it in this run.',
     'When the work is done, answer with a short report of what you changed.',
     VISION_INSTRUCTIONS,
 ].join(' ');

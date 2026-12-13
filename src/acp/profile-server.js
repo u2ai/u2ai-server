@@ -133,6 +133,8 @@ const MODE_INSTRUCTIONS = Object.freeze({
         'Before you plan and before you decide, ask the memory of the project (`call_ai_memory` with `memory_query`): a decision that was already made is not yours to make again.',
         'Do not stop when the ground is ready: a scaffold, a plan or a first version is not the work. Finish it and check it — the build, the tests, the page in the browser — before you answer.',
         'When a framework or a library is new to you (Svelte, Astro, a new version of anything), learn it yourself: read the installed skills (`read_skill`), the documentation (`fetch_url`, `web_search`) and the sources in the project. Never ask the user to change the system or its instructions for a framework.',
+        'Do not wander: when the task is to write code, write it. Reading `node_modules`, trying commands to see what happens and collecting facts about the environment are not the work — the build and the tests are the check.',
+        'A file exists only when `write_file` answered that it wrote it. The text of a file in your reasoning is not a file on the disk: never say that a file was created, changed or is there unless a tool confirmed it in this run.',
         'When the work is done, answer with a short report of what you changed.',
     ].join(' '),
     chat: [
