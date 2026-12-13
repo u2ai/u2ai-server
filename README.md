@@ -998,6 +998,16 @@ SFTP and an exec channel, so the paths may not leave the root, the secret files 
 refused and a write is atomic. The root of a host is the `root` of its entry, or the home
 directory of the remote user.
 
+### The knowledge the house does not have yet
+
+Three tools let the agent learn by itself instead of asking the user to change the system:
+
+| Tool | What it does |
+|---|---|
+| `fetch_url` | Reads one address of the web as text: the documentation of a framework, a page of a registry, the answer of an API. |
+| `skills_search` | Finds packs of Agent Skills on GitHub (a pack is a repository with folders that hold a `SKILL.md`). |
+| `skills_install` | Installs the skills of a repository into `.agents/skills` of the project or `skills/` of the home. No package manager is used: the archive is read and its files are written; nothing is run. |
+
 ```json
 {
   "remotes": [
@@ -1025,6 +1035,16 @@ With `--host 0.0.0.0` (or `server.host` in the configuration, `AI_SERVE_HOST`) t
 answers on the network, and the token of `serve.json` is the only key — it must not be
 shared. An editor in a Linux window over Remote-SSH connects to it with `vext.agent.host`
 and `vext.agent.token`; the tools the editor holds still run in that window.
+
+The token is new at every start unless it is fixed: `--token <token>`, `server.token` in
+the configuration or `AI_SERVE_TOKEN` in the environment (16 characters at least, without
+spaces). A fixed token is what lets the editor on another machine keep its settings across
+the restarts of the service:
+
+```bash
+ai-serve pm2 start --name ai-serve --port 8765 --host 0.0.0.0 --token <long-random-token>
+ai-serve status            # the same token every time
+```
 
 ---
 

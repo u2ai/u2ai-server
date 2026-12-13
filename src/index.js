@@ -368,6 +368,9 @@ export {
 } from './tools/terminal.js';
 export { assessCommandRisk, rewriteCommandText, guardCommandInput } from './tools/command-risk.js';
 export { createToolCache } from './tools/cache.js';
+export { fetchUrl, FETCH_LIMIT } from './tools/fetch.js';
+export { picturePreview, PREVIEW_LIMIT } from './tools/preview.js';
+export { searchSkillPacks, installSkillPack, readTarGz } from './tools/skills-install.js';
 export {
     remoteHosts,
     remoteTarget,

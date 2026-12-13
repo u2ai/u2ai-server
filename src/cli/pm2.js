@@ -67,6 +67,9 @@ function serveArgs(opts) {
     if (opts.port != null && String(opts.port).trim() !== '') args.push('--port', String(opts.port));
     if (opts.host != null && String(opts.host).trim() !== '') args.push('--host', String(opts.host));
     if (opts.configPath) args.push('--config', String(opts.configPath));
+    // A fixed token keeps the settings of an editor on another machine valid across the
+    // restarts of the service.
+    if (opts.token != null && String(opts.token).trim() !== '') args.push('--token', String(opts.token).trim());
     return args;
 }
 

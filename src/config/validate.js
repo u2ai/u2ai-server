@@ -356,6 +356,9 @@ export function validateConfig(config) {
   for (const key of Object.keys(c.server)) if (!(key in defaults.server)) fail(`server.${key}: неизвестное поле`);
   if (typeof c.server.host !== 'string' || !c.server.host.trim()) fail('server.host: непустая строка');
   if (!Number.isSafeInteger(c.server.port) || c.server.port < 0 || c.server.port > 65535) fail('server.port: 0..65535');
+  if (c.server.token !== null && (typeof c.server.token !== 'string' || c.server.token.trim().length < 16 || /\s/.test(c.server.token))) {
+    fail('server.token: строка от 16 символов без пробелов или null');
+  }
   if (!ENUMS.approveModes.includes(c.server.approve)) fail(`server.approve: ${ENUMS.approveModes.join(' | ')}`);
   if (typeof c.server.writeServeFile !== 'boolean') fail('server.writeServeFile: true | false');
   for (const key of ['idleTimeoutMs', 'pingIntervalMs']) {

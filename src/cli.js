@@ -118,6 +118,25 @@ function resolvePort(flag, config) {
 }
 
 /**
+ * The token of the bus: a fixed one when it is named, a new random one otherwise.
+ *
+ * A server on another machine (`--host`) is reached by an editor that keeps the token in
+ * its settings, and a new token at every restart would force the user to edit them again.
+ * So the token may be fixed: the flag `--token`, `server.token` in the configuration,
+ * `AI_SERVE_TOKEN` in the environment. A fixed token is a key in plain text — it must be
+ * long, and it must not be shared.
+ *
+ * @param {object} opts the options of the CLI
+ * @param {object} config the resolved configuration
+ * @returns {string}
+ * @ai.hint pure
+ */
+function tokenOf(opts, config) {
+    const fixed = String(opts?.token ?? config?.server?.token ?? '').trim();
+    return fixed || randomBytes(32).toString('hex');
+}
+
+/**
  * The `serve` command: run the bus and the HTTP part, and write `serve.json`.
  *
  * The command runs until the process is interrupted. The file with the address of the
@@ -152,7 +171,7 @@ async function commandServe(opts, context = {}) {
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
 
-    const token = randomBytes(32).toString('hex');
+    const token = tokenOf(opts, config);
     // The bus is alive, and the agent behind it answers the runs of the clients. The
     // agent needs the hub and the hub needs the agent: the link is closed here.
     let agent = null;

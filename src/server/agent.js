@@ -214,6 +214,14 @@ async function runContext(root, task, config) {
 const RUN_INSTRUCTIONS = [
     'You are the agent of a code editor. Do the work the client asks for.',
     'Use the tools of the catalog: read before you write, and change one thing at a time.',
+    // The memory first: the project was worked on before, and what was decided there is
+    // not to be decided again.
+    'Before you plan and before you decide, ask the memory of the project (`call_ai_memory` with `memory_query`): a decision that was already made is not yours to make again.',
+    // The work is finished when it is done and checked — not when the ground is ready.
+    'Do not stop when the ground is ready: a scaffold, a plan or a first version is not the work. Finish it and check it — the build, the tests, the page in the browser — before you answer.',
+    // A framework the model does not know is a reason to read, not to ask the user to
+    // change the system.
+    'When a framework or a library is new to you (Svelte, Astro, a new version of anything), learn it yourself: read the installed skills (`read_skill`), the documentation (`fetch_url`, `web_search`) and the sources in the project. Never ask the user to change the system or its instructions for a framework — the system is not the thing to fix.',
     'When the work is done, answer with a short report of what you changed.',
     VISION_INSTRUCTIONS,
 ].join(' ');
@@ -528,6 +536,12 @@ export function createServerAgent({
             publish(run.id, { type: 'text.delta', text: String(event.text ?? '') });
             return;
         }
+        if (type === 'reasoning.start') {
+            // The beginning of the thinking of a turn: the panel opens a new block for it
+            // (the block of the turn before must not grow).
+            publish(run.id, { type: 'reasoning.start' });
+            return;
+        }
         if (type === 'reasoning.delta') {
             publish(run.id, { type: 'reasoning.delta', text: String(event.text ?? '') });
             return;
@@ -688,6 +702,8 @@ export function createServerAgent({
             // показывает только «ran the tool», и пользователь не видит, почему
             // агент спрашивает одно и то же снова.
             output: typeof answer?.output === 'string' ? answer.output : '',
+            // The picture of a tool that looks at one: a small copy for the panel.
+            preview: answer?.preview ?? null,
         };
         publish(run.id, done);
         if (typeof observer === 'function') observer(done);
@@ -730,12 +746,12 @@ export function createServerAgent({
      * @returns {Promise<object>} the parsed answer of the model
      * @ai.hint io
      */
-    const ask = async (run, { input, tools, system, signal, onEvent = null, model: asked = null }) => {
+    const ask = async (run, { input, tools, system, signal, onEvent = null, model: asked = null, effort = null, summary = null }) => {
         const client = await api();
         // The model of the run: the frame of the client wins over the model of the house.
         // The editor names the model the user chose, and the house keeps its own for the
         // runs that say nothing.
-        const wanted = resolveModelRef(asked ?? model ?? config?.model ?? null, config, { effort: config?.reasoning?.effort ?? null });
+        const wanted = resolveModelRef(asked ?? model ?? config?.model ?? null, config, { effort: effort ?? config?.reasoning?.effort ?? null });
         const raw = await client.responses.create({
             model: wanted,
             instructions: system,
@@ -748,8 +764,10 @@ export function createServerAgent({
                     parameters: tool.parameters ?? { type: 'object', properties: {} },
                 }))
                 : null,
-            effort: config?.reasoning?.effort ?? null,
-            summary: config?.reasoning?.summary ?? null,
+            // The thinking of the run: what the frame of the client asked for, else the
+            // setting of the house. The panel may ask for a more detailed summary.
+            effort: effort ?? config?.reasoning?.effort ?? null,
+            summary: summary ?? config?.reasoning?.summary ?? null,
             // **The session of the run.** The requests of one run share the id, so the
             // provider groups them. The run of the house has its own id — and the
             // conversation of the client is the conversation of the run.
@@ -940,6 +958,8 @@ export function createServerAgent({
                 system,
                 signal,
                 model: currentModel,
+                effort: frame?.effort ?? null,
+                summary: frame?.summary ?? null,
                 onEvent: (event) => {
                     forward(run, event);
                     seen?.(event);
@@ -1052,7 +1072,12 @@ export function createServerAgent({
         // agent does not ask again what was meant a minute ago.
         const keep = (conversation, answer = '') => {
             if (run && Array.isArray(run.history)) {
-                run.history = conversation;
+                // The report of the agent is a part of the conversation: a run that is
+                // continued («продолжи») has to see what it said it had done, or it begins
+                // again from the first file.
+                run.history = answer
+                    ? [...conversation, { role: 'assistant', content: [textPart(String(answer))] }]
+                    : conversation;
             }
             if (run?.ownerId && typeof hub?.keepThread === 'function') {
                 hub.keepThread(run.ownerId, threadMessages(conversation, answer));
@@ -1079,7 +1104,15 @@ export function createServerAgent({
                 });
                 publish(run.id, { type: 'model.changed', model: current, previous });
             }
-            const answer = await ask(run, { input, tools, system, signal, model: current });
+            const answer = await ask(run, {
+                input,
+                tools,
+                system,
+                signal,
+                model: current,
+                effort: frame?.effort ?? null,
+                summary: frame?.summary ?? null,
+            });
             if (answer.text) text = answer.text;
             const calls = Array.isArray(answer.toolCalls) ? answer.toolCalls : [];
             if (!calls.length) {

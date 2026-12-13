@@ -218,6 +218,17 @@ export const defaults = {
     host: '127.0.0.1',
     /** The port; 0 picks a free one. */
     port: 0,
+    /**
+     * The token of the bus and of the HTTP part.
+     *
+     * `null` means a new random token at every start — the default, and the right one for
+     * a server only this machine talks to. A **fixed** token is for a server that an
+     * editor on another machine reaches (`server.host`): the token is then the only key,
+     * and a new one at every restart would force the user to edit the settings of the
+     * editor again. A fixed token is stored in plain text in the configuration and in
+     * `serve.json` (mode 0600), so it must be long and not shared.
+     */
+    token: null,
     /** How much the server asks before it runs a tool: ask | read | write | all. */
     approve: 'ask',
     /** Write serve.json into the home directory. */

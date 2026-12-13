@@ -83,6 +83,7 @@ export function fromEnv(env = process.env) {
   const port = intInRange(env.AI_SERVE_PORT, 0, 65535);
   if (port != null) set(['server', 'port'], port);
   if (env.AI_SERVE_HOST) set(['server', 'host'], env.AI_SERVE_HOST);
+  if (env.AI_SERVE_TOKEN) set(['server', 'token'], env.AI_SERVE_TOKEN);
   if (ENUMS.approveModes.includes(env.AI_SERVE_APPROVE)) set(['server', 'approve'], env.AI_SERVE_APPROVE);
 
   // --- completion -----------------------------------------------------------

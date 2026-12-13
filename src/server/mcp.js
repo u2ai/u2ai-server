@@ -355,7 +355,14 @@ export function createMcpServer({
                 };
             }
             const text = typeof outcome.value?.text === 'string' ? outcome.value.text : JSON.stringify(outcome.value ?? null);
-            return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: false } };
+            // A picture of a tool that looks at one travels as a block of an image: the
+            // client of MCP shows the picture and not the base64 of it.
+            const preview = outcome.value?.data?.preview ?? null;
+            const content = [{ type: 'text', text }];
+            if (preview && typeof preview.data === 'string' && typeof preview.mime === 'string') {
+                content.push({ type: 'image', data: preview.data, mimeType: preview.mime });
+            }
+            return { jsonrpc: '2.0', id, result: { content, isError: false } };
         } finally {
             if (timer) clearTimeout(timer);
             if (key !== null) pending.delete(key);
