@@ -32,6 +32,7 @@ import { createClient } from '@u2ai/shared/openai-client';
 import { parseResponse, textPart, imagePart } from '@u2ai/shared/openai-responses';
 import { TOOL_NAMES, TOOL_SPECS, toolAllowed, toolDefinitions } from '../tools/tools.js';
 import { signRun } from './publish.js';
+import { createRunLog } from './runlog.js';
 import { resolveModelRef } from '@u2ai/shared/model-refs';
 import { buildSkillInstructions, discoverSkills, skillsDirectory } from '../agent/skills.js';
 import { collectRoleContext } from '../agent/context.js';
@@ -518,6 +519,34 @@ export function createServerAgent({
     };
 
     /**
+     * The log of the runs: the thinking of the model and the answer, kept as markdown in
+     * `.ai/logs/<run-id>/` — whole or broken. **Ничто не теряется зря.**
+     */
+    const logs = createRunLog();
+
+    /**
+     * Write the log of a run. A log that cannot be written never breaks a run.
+     * @param {object} run
+     * @param {object} frame
+     * @param {string} status
+     * @param {string|null} [text] the answer, when it is known
+     * @returns {Promise<void>}
+     * @ai.hint io
+     */
+    const keepLog = async (run, frame, status, text = null) => {
+        if (text !== null) {
+            logs.answer(run?.id, text);
+        }
+        await logs.write(run?.id, {
+            root: rootOf(run, frame),
+            model: frame?.model ?? model ?? config?.model ?? null,
+            status,
+            command: String(frame?.command ?? 'ask'),
+            prompt: frame?.prompt ?? '',
+        }).catch(() => {});
+    };
+
+    /**
      * Forward the events of the model to the bus.
      *
      * The bus shows the life of the run: the text of the answer, the thinking of the
@@ -533,22 +562,26 @@ export function createServerAgent({
     const forward = (run, event) => {
         const type = event?.type;
         if (type === 'text.delta') {
+            logs.stream(run.id, String(event.text ?? ''));
             publish(run.id, { type: 'text.delta', text: String(event.text ?? '') });
             return;
         }
         if (type === 'reasoning.start') {
             // The beginning of the thinking of a turn: the panel opens a new block for it
-            // (the block of the turn before must not grow).
+            // (the block of the turn before must not grow), and the log opens one too.
+            logs.reasoning(run.id, '', { start: true });
             publish(run.id, { type: 'reasoning.start' });
             return;
         }
         if (type === 'reasoning.delta') {
+            logs.reasoning(run.id, String(event.text ?? ''));
             publish(run.id, { type: 'reasoning.delta', text: String(event.text ?? '') });
             return;
         }
         if (type === 'reasoning.done') {
             // The thinking of the turn is over: the client renders the whole of it as the
             // markdown of it.
+            logs.reasoningDone(run.id, String(event.text ?? ''));
             publish(run.id, { type: 'reasoning.done', text: String(event.text ?? '') });
             return;
         }
@@ -556,9 +589,11 @@ export function createServerAgent({
             // The начало вызова объявляет `runTool` — здесь мы его **не** публикуем, иначе
             // редактор увидит один вызов дважды. The аргументы приходят отдельно, через
             // `tool.args.done`.
+            logs.close(run.id);
             return;
         }
         if (type === 'tool.args.done') {
+            logs.close(run.id);
             publish(run.id, {
                 type: 'tool.args.done',
                 name: event.name ?? null,
@@ -801,7 +836,7 @@ export function createServerAgent({
      * @returns {Promise<{ text: string, stopReason: string }>}
      * @ai.hint io
      */
-    const answer = async (request = {}) => {
+    const answerBody = async (request = {}) => {
         const asked = typeof request.prompt === 'string' ? request.prompt : '';
         const signal = request.signal ?? null;
         // The слова оператора: функция, которая отдаёт накопленное. The клиент может
@@ -1044,11 +1079,42 @@ export function createServerAgent({
                     output: toolOutputOf(result),
                 });
             }
+            logs.turn(run.id);
         }
         limitReached = true;
         seen?.({ type: 'text.done', text });
         seen?.({ type: 'warning', message: `The limit of the turns is reached: ${maxTurns}.` });
         return { text, stopReason: limitReached ? 'max_turn_requests' : 'end_turn' };
+    };
+
+    /**
+     * Answer one prompt of the protocol — and keep the log of the run whatever happens:
+     * the thinking and the answer go into `.ai/logs/<run-id>/` whole or broken.
+     *
+     * @param {object} [request]
+     * @returns {Promise<{ text: string, stopReason: string }>}
+     * @ai.hint io
+     */
+    const answer = async (request = {}) => {
+        const id = String(request.run?.id ?? `acp-${Date.now().toString(36)}`);
+        const cwd = String(request.run?.cwd ?? root);
+        const frame = { command: 'acp', cwd, prompt: request.prompt ?? '', model: request.model ?? null };
+        let status = 'failed';
+        let text = '';
+        try {
+            const out = await answerBody({ ...request, run: { ...(request.run ?? {}), id, cwd } });
+            text = String(out?.text ?? '');
+            status = out?.stopReason === 'end_turn' ? 'completed' : 'incomplete';
+            return out;
+        } catch (error) {
+            if (request.signal?.aborted) {
+                status = 'cancelled';
+            }
+            throw error;
+        } finally {
+            await keepLog({ id, cwd }, frame, status, text);
+            logs.forget(id);
+        }
     };
 
     /**
@@ -1123,6 +1189,8 @@ export function createServerAgent({
                     model: answer.model ?? null,
                 });
                 keep(input, text);
+                // The run is over: the thinking and the answer go into the log of the run.
+                await keepLog(run, frame, 'completed', text);
                 return { text, turns: turn, limitReached: false };
             }
             for (const call of calls) {
@@ -1162,9 +1230,14 @@ export function createServerAgent({
             // The conversation grows with every turn — and it is kept, so the run that
             // stops at the limit may be continued.
             keep(input, text);
+            // The log is written after every turn: a process that dies in the middle of a
+            // run leaves the thinking of the turns that were.
+            logs.turn(run.id);
+            await keepLog(run, frame, 'in progress', text);
         }
         publish(run.id, { type: 'text.done', text });
         publish(run.id, { type: 'warning', message: `The limit of the turns is reached: ${maxTurns}.` });
+        await keepLog(run, frame, 'incomplete', text);
         return { text, turns: maxTurns, limitReached: true };
     };
 
@@ -1377,6 +1450,12 @@ export function createServerAgent({
             hub.finish(run.id, 'failed', 1);
         } finally {
             await sign(run, frame, changes, status, command);
+            // The log of the run — whatever ended it: the thinking and the answer, whole
+            // or broken. A run that waits for its client keeps the record: it may go on.
+            await keepLog(run, frame, status);
+            if (status === 'completed' || status === 'failed') {
+                logs.forget(run.id);
+            }
         }
     };
 

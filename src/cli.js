@@ -133,7 +133,15 @@ function resolvePort(flag, config) {
  */
 function tokenOf(opts, config) {
     const fixed = String(opts?.token ?? config?.server?.token ?? '').trim();
-    return fixed || randomBytes(32).toString('hex');
+    if (!fixed) {
+        return randomBytes(32).toString('hex');
+    }
+    // The same rule as `server.token` in the configuration: a fixed token is a key in
+    // plain text, and a short one is not a key.
+    if (fixed.length < 16 || /\s/.test(fixed)) {
+        return null;
+    }
+    return fixed;
 }
 
 /**
@@ -172,6 +180,9 @@ async function commandServe(opts, context = {}) {
     process.on('SIGTERM', stop);
 
     const token = tokenOf(opts, config);
+    if (!token) {
+        return usage('--token: строка от 16 символов без пробелов.');
+    }
     // The bus is alive, and the agent behind it answers the runs of the clients. The
     // agent needs the hub and the hub needs the agent: the link is closed here.
     let agent = null;

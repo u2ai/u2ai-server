@@ -1,0 +1,91 @@
+/**
+ * @file test/runlog.test.js
+ * @module test/runlog
+ * @purpose Tests of the log of a run: the thinking of the model and the answer are kept as
+ *          markdown files of the house — whole or broken, finished or not.
+ *
+ * @depends node:test, node:assert, node:fs/promises, node:os, node:path, src/server/runlog
+ * @ai.tags test, runlog, reasoning, house
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createRunLog } from '../src/server/runlog.js';
+
+const rootOf = () => mkdtemp(path.join(os.tmpdir(), 'ai-serve-runlog-'));
+
+test('the log keeps the thinking of every turn and the answer', async () => {
+    const root = await rootOf();
+    const logs = createRunLog();
+    logs.reasoning('run-1', 'Сначала читаю правила. ', { start: true });
+    logs.reasoning('run-1', 'Потом пишу код.');
+    logs.close('run-1');
+    logs.turn('run-1');
+    logs.reasoning('run-1', 'Второй ход.', { start: true });
+    logs.turn('run-1');
+    logs.answer('run-1', 'Готово: файл записан.');
+    const out = await logs.write('run-1', { root, model: 'm', status: 'completed', command: 'run', prompt: 'сделай' });
+    assert.equal(out.error, null);
+    const reasoning = await readFile(path.join(out.dir, 'reasoning.md'), 'utf8');
+    assert.match(reasoning, /# Рассуждение модели — прогон run-1/);
+    assert.match(reasoning, /- статус: completed/);
+    assert.match(reasoning, /- полнота: полный/);
+    assert.match(reasoning, /- модель: m/);
+    assert.match(reasoning, /- ходов: 2/);
+    assert.match(reasoning, /## Вопрос\n\nсделай/);
+    assert.match(reasoning, /## Ход 1\n\nСначала читаю правила\. Потом пишу код\./);
+    assert.match(reasoning, /## Ход 2\n\nВторой ход\./);
+    const answer = await readFile(path.join(out.dir, 'answer.md'), 'utf8');
+    assert.match(answer, /# Ответ агента — прогон run-1/);
+    assert.match(answer, /## Ответ\n\nГотово: файл записан\./);
+});
+
+test('a broken run is kept as it is, and says so', async () => {
+    const root = await rootOf();
+    const logs = createRunLog();
+    logs.reasoning('run-2', 'начал думать', { start: true });
+    logs.stream('run-2', 'начал отвечать и ');
+    const out = await logs.write('run-2', { root, status: 'cancelled' });
+    assert.equal(out.error, null);
+    const answer = await readFile(path.join(out.dir, 'answer.md'), 'utf8');
+    assert.match(answer, /- статус: cancelled/);
+    assert.match(answer, /неполный/);
+    assert.match(answer, /начал отвечать и/);
+    const reasoning = await readFile(path.join(out.dir, 'reasoning.md'), 'utf8');
+    assert.match(reasoning, /начал думать/);
+});
+
+test('the thinking that came as one piece is not doubled', async () => {
+    const root = await rootOf();
+    const logs = createRunLog();
+    logs.reasoning('run-3', 'из дельт', { start: true });
+    logs.reasoningDone('run-3', 'из дельт');
+    const out = await logs.write('run-3', { root, status: 'completed' });
+    const reasoning = await readFile(path.join(out.dir, 'reasoning.md'), 'utf8');
+    assert.equal(reasoning.match(/из дельт/g).length, 1);
+    // A thinking that came only as a whole is kept too.
+    const whole = createRunLog();
+    whole.reasoningDone('run-4', 'одним куском');
+    const second = await whole.write('run-4', { root, status: 'completed' });
+    assert.match(await readFile(path.join(second.dir, 'reasoning.md'), 'utf8'), /одним куском/);
+});
+
+test('a run without a thinking and without an answer still has a log', async () => {
+    const root = await rootOf();
+    const logs = createRunLog();
+    const out = await logs.write('run-5', { root, status: 'failed' });
+    assert.match(await readFile(path.join(out.dir, 'reasoning.md'), 'utf8'), /рассуждений не было/);
+    assert.match(await readFile(path.join(out.dir, 'answer.md'), 'utf8'), /ответа нет/);
+});
+
+test('the records of the runs nobody came back to are dropped', () => {
+    const logs = createRunLog();
+    for (let index = 0; index < 80; index += 1) {
+        logs.reasoning(`run-${index}`, 'x', { start: true });
+    }
+    assert.ok(logs.size() <= 64, `the log holds ${logs.size()} runs`);
+    logs.forget('run-79');
+});

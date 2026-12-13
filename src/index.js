@@ -371,6 +371,9 @@ export { createToolCache } from './tools/cache.js';
 export { fetchUrl, FETCH_LIMIT } from './tools/fetch.js';
 export { picturePreview, PREVIEW_LIMIT } from './tools/preview.js';
 export { searchSkillPacks, installSkillPack, readTarGz } from './tools/skills-install.js';
+export { STORES, readStore, writeStore } from './tools/donor.js';
+export { transferBetween, transferFile } from './tools/transfer.js';
+export { createRunLog } from './server/runlog.js';
 export {
     remoteHosts,
     remoteTarget,
@@ -398,7 +401,6 @@ export {
     sshTunnel,
     sshMount,
 } from './tools/remote.js';
-export { transferFile } from './tools/transfer.js';
 export { PM2_ACTIONS, commandPm2 } from './cli/pm2.js';
 export { FILE_COMMANDS_SCHEMA, CommandBatchError, executeFileCommands } from './tools/file-commands.js';
 export {

@@ -33,7 +33,7 @@ import {
     closeMount,
     listMounts,
 } from '../agent/remote.js';
-import { transferFile } from './transfer.js';
+import { transferBetween } from './transfer.js';
 import { fragmentOf, stateBlock } from '@u2ai/shared/fs-file-state';
 
 /** The shell of a remote machine, when the tool runs a line instead of a program. */
@@ -272,16 +272,24 @@ export async function sshCopyPath({ config = null, host, source, destination }) 
 }
 
 /**
- * Transfer one file between the machine of the server and a remote one.
- * @param {{ config?: object|null, host: string, direction: 'upload'|'download', localPath: string,
- *           remotePath: string, root: string }} options
+ * Transfer one file between a store of the house and a remote machine.
+ * @param {{ config?: object|null, host: string, direction: 'upload'|'download', store?: string,
+ *           storePath?: string, localPath?: string, remotePath: string, root: string }} options
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshTransfer({ config = null, host, direction, localPath, remotePath, root }) {
+export async function sshTransfer({ config = null, host, direction, store = 'local', storePath, localPath, remotePath, root }) {
     return await withRemote(host, { config }, async (access) => {
-        const out = await transferFile({ access, direction, localRoot: root, local: localPath, remote: remotePath });
+        const out = await transferBetween({
+            access,
+            direction,
+            store,
+            storePath: storePath ?? localPath,
+            remotePath,
+            root,
+            config,
+        });
         return { text: `${out.text} (${machine(access)})`, data: { host: machine(access), ...out.data } };
     });
 }

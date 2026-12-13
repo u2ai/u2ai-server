@@ -71,7 +71,7 @@ test('a tool of a remote machine refuses what it cannot do', async () => {
     const root = process.cwd();
     await assert.rejects(() => executeTool('ssh_run', { host: 'box' }, { root, config: CONFIG }), /command/);
     await assert.rejects(() => executeTool('ssh_tunnel', { host: 'box' }, { root, config: CONFIG }), /remote_port/);
-    await assert.rejects(() => executeTool('ssh_transfer', { host: 'box', direction: 'sideways', local_path: 'a', remote_path: 'b' }, { root, config: CONFIG }), /direction/);
+    await assert.rejects(() => executeTool('ssh_transfer', { host: 'box', direction: 'sideways', store_path: 'a', remote_path: 'b' }, { root, config: CONFIG }), /direction/);
     await assert.rejects(() => executeTool('ssh_mount', { host: 'box', action: 'lift' }, { root, config: CONFIG }), /action/);
     // The answer of a tool is an answer, not an exception: a host that is not there.
     const out = await executeTool('ssh_run', { host: 'no-such-host.invalid', command: 'uname' }, { root, config: CONFIG })

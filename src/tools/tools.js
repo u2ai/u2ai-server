@@ -672,14 +672,19 @@ export const TOOL_SPECS = Object.freeze({
         category: 'write',
         group: 'remote',
         risk: 'medium',
-        description: 'Move one file between the machine of the project and a remote machine: `upload` '
-            + 'sends a file of the project there, `download` brings a file of that machine into the '
-            + 'project. The local path is inside the project, the remote path inside the root of the '
-            + 'host; one file of a few megabytes at most — for a tree, mount the disk with ssh_mount.',
+        description: 'Move one file between a store of this machine and a remote machine: `upload` '
+            + 'sends a file of the store there, `download` brings a file of that machine into the '
+            + 'store. The store is `local` (a file of the project, the default), `ram` (the RAM-FS '
+            + 'of the house — a warehouse in the memory), `vfs` (the virtual file system of the '
+            + 'house, where a program of Code Mode leaves its files) or `log` (a log of the house: '
+            + 'the newest one or the named one — a donor only). The remote path is inside the root '
+            + 'of the host; one file of a few megabytes at most — for a tree, mount the disk with '
+            + 'ssh_mount.',
         parameters: schema({
             host: str('The machine: a name of ssh_hosts, an alias of ~/.ssh/config or user@host.'),
-            direction: { type: 'string', enum: ['upload', 'download'], description: 'upload: project → machine; download: machine → project.' },
-            local_path: str('The path in the project.'),
+            direction: { type: 'string', enum: ['upload', 'download'], description: 'upload: store → machine; download: machine → store.' },
+            store: { type: 'string', enum: ['local', 'ram', 'vfs', 'log'], description: 'The store on this side (local by default).' },
+            store_path: str('The path in the store: relative to the project for `local`, an absolute path for `ram` and `vfs`, the name of a log or `latest` for `log`.'),
             remote_path: str('The path on that machine, relative to the root of the host.'),
         }),
     },
@@ -881,7 +886,7 @@ async function stateOf(root, file, title, options = {}) {
         case 'ssh_delete_file': return rel ? `deleted ${data?.host ?? 'the host'}:${rel}` : 'deleted the file of the host';
         case 'ssh_make_directory': return rel ? `created the directory ${data?.host ?? 'the host'}:${rel}` : 'created the directory of the host';
         case 'ssh_copy_path': return `copied ${data?.host ?? 'the host'}:${data?.source ?? ''} to ${data?.destination ?? ''}`.trim();
-        case 'ssh_transfer': return `${data?.direction ?? 'moved'} ${data?.local ?? ''} and ${data?.host ?? 'the host'}:${data?.remote ?? ''}`.trim();
+        case 'ssh_transfer': return `${data?.direction ?? 'moved'} ${data?.from ?? ''} and ${data?.to ?? ''}`.trim();
         case 'ssh_tunnel': return data?.url ? `opened the tunnel ${data.url} to ${data.host}` : `closed the tunnels of ${args.host ?? 'the host'}`;
         case 'ssh_mount': return data?.mountPoint ? `mounted ${data.host}:${data.remotePath} at ${data.mountPoint}` : `the mounts: ${data?.mounts?.length ?? 0}`;
         default: return `ran ${name}`;
@@ -921,7 +926,11 @@ function toolChanges(name, data) {
         case 'ssh_copy_path':
             return typeof data?.destination === 'string' ? [{ op: 'create', path: `${data?.host ?? ''}:${data.destination}` }] : [];
         case 'ssh_transfer':
-            return typeof data?.local === 'string' ? [{ op: 'create', path: data.local }] : [];
+            // A file that came into the project is a change of the project; a file in
+            // another store is not a path the editor could open.
+            return data?.store === 'local' && data?.direction === 'download' && typeof data?.to === 'string'
+                ? [{ op: 'create', path: data.to }]
+                : [];
         default:
             return [];
     }
@@ -1676,7 +1685,8 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             config,
             host: params.host,
             direction: params.direction,
-            localPath: params.local_path,
+            store: params.store ?? 'local',
+            storePath: params.store_path,
             remotePath: params.remote_path,
             root,
         }),
