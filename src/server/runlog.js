@@ -196,20 +196,44 @@ export function createRunLog() {
             const dir = path.join(logsDir(root), folderOf(record.id));
             const finishedAt = new Date().toISOString();
             const head = { model, status, command, prompt, finishedAt };
-            const thoughts = record.thoughts
-                .map((block, index) => `## Ход ${index + 1}\n\n${block.text.trim() || '(пусто)'}\n`)
-                .join('\n');
             const answer = record.answer.trim() || record.streamed.trim() || '(ответа нет)';
-            const reasoning = `${header('Рассуждение модели', record, head)}\n${thoughts || '## Ход 1\n\n(рассуждений не было)\n'}`;
+            // **Рассуждение — кусками.** Один файл на ход, и каждый пишется один раз:
+            // файл, который переписывается целиком после каждого хода, растёт в квадрате
+            // от длины прогона, а большой прогон — это сотни килобайт. `reasoning.md` —
+            // оглавление: он маленький и всегда свежий.
+            const lines = [];
+            const files = [];
+            const written = Array.isArray(record.written) ? record.written : [];
+            for (const [index, block] of record.thoughts.entries()) {
+                const name = `reasoning-${String(index + 1).padStart(4, '0')}.md`;
+                const text = block.text.trim();
+                lines.push(`- [Ход ${index + 1}](${name}) — ${text.length} симв.${text ? '' : ' (пусто)'}`);
+                if (written[index] === text.length) {
+                    continue;
+                }
+                const file = path.join(dir, name);
+                const body = `# Ход ${index + 1} — прогон ${record.id}\n\n${text || '(пусто)'}\n`;
+                try {
+                    await mkdir(dir, { recursive: true });
+                    await writeFileAtomic(file, body);
+                    written[index] = text.length;
+                    files.push(file);
+                } catch {
+                    // The chunk is written by the next write of the log.
+                }
+            }
+            record.written = written;
+            const index = `${header('Рассуждение модели', record, head)}\n## Ходы\n\n${lines.length ? lines.join('\n') : '(рассуждений не было)'}\n`;
             const answerText = `${header('Ответ агента', record, head)}\n## Ответ\n\n${answer}\n`;
             try {
                 await mkdir(dir, { recursive: true });
-                const files = [path.join(dir, 'reasoning.md'), path.join(dir, 'answer.md')];
-                await writeFileAtomic(files[0], reasoning);
-                await writeFileAtomic(files[1], answerText);
-                return { dir, files, error: null };
+                const indexFile = path.join(dir, 'reasoning.md');
+                const answerFile = path.join(dir, 'answer.md');
+                await writeFileAtomic(indexFile, index);
+                await writeFileAtomic(answerFile, answerText);
+                return { dir, files: [indexFile, answerFile, ...files], error: null };
             } catch (error) {
-                return { dir, files: [], error: error?.message ?? String(error) };
+                return { dir, files, error: error?.message ?? String(error) };
             }
         },
         /**
