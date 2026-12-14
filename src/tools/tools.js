@@ -190,12 +190,13 @@ export const TOOL_SPECS = Object.freeze({
         category: 'write',
         group: 'fs',
         risk: 'medium',
-        description: 'Create a UTF-8 file or overwrite it. The missing parents are created. The old version is kept in the backup directory.',
+        description: 'Create a UTF-8 file or overwrite it. The missing parents are created. The old version is kept in the backup directory. The text is checked before it is written: a JSON that does not parse, an unclosed bracket or string, an `@use` of an ordinary CSS file are refused with the line of the mistake, and the file is not written.',
         parameters: schema({
             path: str('The path of the file, relative to the working directory.'),
             content: str('The whole content of the file.'),
             overwrite: bool('Overwrite an existing file. The default is true.'),
-        }, ['overwrite']),
+            force: bool('Write the text without the check (a fixture, a generated file).'),
+        }, ['overwrite', 'force']),
     },
     replace_in_file: {
         category: 'write',
@@ -1248,6 +1249,7 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 overwrite: params.overwrite ?? true,
                 maxBytes: limits.maxWriteBytes ?? 4 * 1024 * 1024,
                 backupDir,
+                force: params.force === true,
             });
             // **Что стало.** Модель знает теперь, что в файле, — и правит дальше без
             // чтения: кусок файла идёт в ответ инструмента.

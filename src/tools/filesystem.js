@@ -31,6 +31,7 @@ import {
 } from 'node:fs/promises';
 import { resolveInside, isForbiddenDirName, isProtectedFileName, NOISY_DIRS } from '../agent/access.js';
 import { createAccess } from '@u2ai/shared/access';
+import { checkCode, problemsText } from '@u2ai/shared/code-check';
 import { formatBytes } from '../shared/format.js';
 import { writeFileAtomic } from '@u2ai/shared/house';
 
@@ -303,7 +304,8 @@ export async function searchFiles({
  * by a rename. A reader never sees half of a file, and a run that dies in the middle leaves
  * the old file and not a broken one.
  * @param {{ root: string, file: string, content: string, overwrite?: boolean, maxBytes?: number,
- *           backupDir?: string|null }} options
+ *           backupDir?: string|null, force?: boolean }} options
+ *   `force` writes the text without the check of the code (a fixture, a generated file).
  * @returns {Promise<{ rel: string, bytes: number, created: boolean, backupPath: string|null }>}
  * @exports
  * @ai.hint io
@@ -315,10 +317,21 @@ export async function writeTextFile({
     overwrite = true,
     maxBytes = 4 * 1024 * 1024,
     backupDir = null,
+    force = false,
 }) {
     if (typeof content !== 'string') throw new Error('The content must be a string.');
     if (Buffer.byteLength(content) > maxBytes) throw new Error(`The content is bigger than the limit ${formatBytes(maxBytes)}.`);
     const { abs, rel } = await resolveInside(root, file, { forWrite: true, allowRoot: false });
+    // **The check at the door.** A file that does not parse — a broken JSON, an unclosed
+    // bracket, a string without an end, an `@use` of an ordinary CSS file — must not reach
+    // the disk: the build fails on it later, and a turn of the agent is spent on it.
+    // `force` writes the text as it is (a generated file, a fixture of a test).
+    if (force !== true) {
+        const checked = checkCode(rel, content);
+        if (checked.problems.length) {
+            throw new Error(`The file ${rel} is not written: the text has ${checked.problems.length} problem(s) (${checked.kind}).\n${problemsText(checked.problems)}\nFix the text and write it again — or write it with force=true when the text is not meant to be parsed.`);
+        }
+    }
     const existing = await stat(abs).catch(() => null);
     if (existing?.isDirectory()) throw new Error(`There is a directory on this path: ${rel}`);
     if (existing && !overwrite) throw new Error(`The file already exists: ${rel} (overwrite=false).`);

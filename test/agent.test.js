@@ -382,3 +382,64 @@ test('the run signs the house of the project: the state and the contract', async
     const manifest = JSON.parse(await readFile(path.join(ROOT, '.ai', 'manifest.json'), 'utf8'));
     assert.deepEqual(manifest.systems.server.artifacts.changes, ['notes.md']);
 });
+
+test('a turn that the network cut is asked again, and the run goes on', async () => {
+    const hub = fakeHub();
+    let calls = 0;
+    const client = {
+        responses: {
+            /**
+             * @param {object} params
+             * @returns {Promise<object>}
+             */
+            async create(params) {
+                calls += 1;
+                if (calls === 1) {
+                    // The gateway closed the stream in the middle of the thinking: nothing was
+                    // executed, so the same turn may be asked again.
+                    const error = new Error('Network error: terminated');
+                    error.code = 'NETWORK_ERROR';
+                    error.retryable = true;
+                    throw error;
+                }
+                const raw = answerOf('the answer after the retry');
+                params.onEvent?.({ type: 'text.delta', text: raw.output_text });
+                return raw;
+            },
+        },
+    };
+    const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const { run, frame } = runOf();
+    await agent.start(run, frame);
+
+    assert.equal(calls, 2, 'the turn must be asked again');
+    const warnings = eventsOf(hub, 'warning');
+    assert.ok(warnings.some((event) => /оборвала ход/.test(String(event.message))), 'the retry must be told to the bus');
+    assert.equal(eventsOf(hub, 'text.done')[0].text, 'the answer after the retry');
+    assert.deepEqual(hub.finished, [{ runId: 'run-1', status: 'completed', exitCode: 0 }]);
+});
+
+test('a refusal of the host is not asked again', async () => {
+    const hub = fakeHub();
+    let calls = 0;
+    const client = {
+        responses: {
+            /**
+             * @returns {Promise<object>}
+             */
+            async create() {
+                calls += 1;
+                const error = new Error('Spend cap exceeded');
+                error.code = 'API_ERROR';
+                error.status = 402;
+                throw error;
+            },
+        },
+    };
+    const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const { run, frame } = runOf();
+    await agent.start(run, frame);
+
+    assert.equal(calls, 1, 'a refusal must not be paid for twice');
+    assert.notEqual(hub.finished[0]?.status, 'completed');
+});

@@ -226,6 +226,10 @@ const RUN_INSTRUCTIONS = [
     // The wandering is not the work: a run that reads the sources of other packages and
     // tries commands to see what happens spends its whole budget on looking.
     'Do not wander: when the task is to write code, write it. Reading `node_modules`, trying commands to see what happens and collecting facts about the environment are not the work — the build and the tests are the check. A plan that has taken three turns must become files.',
+    // The thinking is not the work either: a model that designs the whole solution in its
+    // reasoning spends the budget of the run before the first file, and a run that is cut
+    // in the middle leaves nothing on the disk.
+    'Think little and write early: the first file of the task must be on the disk within your first two tool calls. Do not design the whole solution in the reasoning — a plan of more than a few lines belongs in the files, not in the thinking. Write the first version, then correct it with the tools.',
     // A file is on the disk only when a tool put it there. The text of a file in the
     // thinking is not a file.
     'A file exists only when `write_file` answered that it wrote it. The text of a file in your reasoning is not a file on the disk: never say that a file was created, changed or is there unless a tool confirmed it in this run.',
@@ -778,8 +782,43 @@ export function createServerAgent({
         return id ? id.slice(0, 256) : null;
     };
 
+    /** How many times one turn asks the model when the network lets it down. */
+    const ASK_ATTEMPTS = 3;
+
+    /** The pause before the next attempt of a turn, ms. */
+    const ASK_BACKOFF_MS = [1500, 4000];
+
+    /**
+     * Is the failure of a turn worth another attempt?
+     *
+     * A turn that died on the network did nothing: the tools are run only **after** the
+     * model answered, so nothing was executed and the same request may be sent again.
+     * A cancel is not a failure of the network, and a refusal of the host (no money, a
+     * wrong model) is not to be paid for twice.
+     *
+     * @param {unknown} error
+     * @param {AbortSignal|null} signal
+     * @returns {boolean}
+     * @ai.hint pure
+     */
+    const askAgain = (error, signal) => {
+        if (signal?.aborted) return false;
+        const code = String(error?.code ?? '');
+        if (code === 'ABORTED' || code === 'ABORT_ERR' || error?.name === 'AbortError') return false;
+        if (error?.retryable === true) return true;
+        const status = Number(error?.status ?? 0);
+        return status === 408 || status === 429 || (status >= 500 && status <= 599);
+    };
+
     /**
      * Ask the model once and return the answer.
+     *
+     * A stream that the gateway cuts in the middle — a reasoning model thinks for minutes,
+     * and a proxy may close the socket — used to kill the whole run: the turns before it
+     * were kept, but the turn that died took the work of the run with it. So a turn that
+     * failed on the network is asked again, and the retry is written into the log of the
+     * run: nothing is lost, and the panel says what happened.
+     *
      * @param {object} run
      * @param {{ input: object[], tools: object[], system: string, signal: AbortSignal|null }} options
      *   `tools` — the catalog of the tools of the model: the own ones and the ones of the
@@ -793,34 +832,53 @@ export function createServerAgent({
         // The editor names the model the user chose, and the house keeps its own for the
         // runs that say nothing.
         const wanted = resolveModelRef(asked ?? model ?? config?.model ?? null, config, { effort: effort ?? config?.reasoning?.effort ?? null });
-        const raw = await client.responses.create({
-            model: wanted,
-            instructions: system,
-            input,
-            tools: tools.length
-                ? tools.map((tool) => ({
-                    type: 'function',
-                    name: tool.name,
-                    description: tool.description ?? '',
-                    parameters: tool.parameters ?? { type: 'object', properties: {} },
-                }))
-                : null,
-            // The thinking of the run: what the frame of the client asked for, else the
-            // setting of the house. The panel may ask for a more detailed summary.
-            effort: effort ?? config?.reasoning?.effort ?? null,
-            summary: summary ?? config?.reasoning?.summary ?? null,
-            // **The session of the run.** The requests of one run share the id, so the
-            // provider groups them. The run of the house has its own id — and the
-            // conversation of the client is the conversation of the run.
-            sessionId: sessionIdOf(run),
-            stream: true,
-            signal,
-            onEvent: (event) => {
-                forward(run, event);
-                if (typeof onEvent === 'function') onEvent(event);
-            },
-        });
-        return parseResponse(raw, { schemaName: null });
+        for (let attempt = 1; attempt <= ASK_ATTEMPTS; attempt += 1) {
+            try {
+                const raw = await client.responses.create({
+                    model: wanted,
+                    instructions: system,
+                    input,
+                    tools: tools.length
+                        ? tools.map((tool) => ({
+                            type: 'function',
+                            name: tool.name,
+                            description: tool.description ?? '',
+                            parameters: tool.parameters ?? { type: 'object', properties: {} },
+                        }))
+                        : null,
+                    // The thinking of the run: what the frame of the client asked for, else the
+                    // setting of the house. The panel may ask for a more detailed summary.
+                    effort: effort ?? config?.reasoning?.effort ?? null,
+                    summary: summary ?? config?.reasoning?.summary ?? null,
+                    // **The session of the run.** The requests of one run share the id, so the
+                    // provider groups them. The run of the house has its own id — and the
+                    // conversation of the client is the conversation of the run.
+                    sessionId: sessionIdOf(run),
+                    stream: true,
+                    signal,
+                    onEvent: (event) => {
+                        forward(run, event);
+                        if (typeof onEvent === 'function') onEvent(event);
+                    },
+                });
+                return parseResponse(raw, { schemaName: null });
+            } catch (error) {
+                if (attempt >= ASK_ATTEMPTS || !askAgain(error, signal)) throw error;
+                const pause = ASK_BACKOFF_MS[attempt - 1] ?? 4000;
+                const note = `Сеть оборвала ход (${error?.message ?? error}). Повтор хода ${attempt + 1} из ${ASK_ATTEMPTS} через ${pause} мс.`;
+                publish(run.id, { type: 'warning', message: note });
+                // The retry is a part of the log of the run: its own block of the thinking.
+                logs.reasoning(run.id, '', { start: true });
+                logs.reasoning(run.id, `> ${note}\n`);
+                await new Promise((resolve) => {
+                    const timer = setTimeout(resolve, pause);
+                    timer.unref?.();
+                });
+                if (signal?.aborted) throw error;
+            }
+        }
+        // The loop always returns or throws; this is here for the reader.
+        throw new Error('The turn was not answered.');
     };
 
     /**
