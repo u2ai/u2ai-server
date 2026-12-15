@@ -39,6 +39,11 @@ export function createWorkerInput({ send = () => {}, stderr = process.stderr, on
     const questions = new Map();
     let closed = false;
     let waitResolver = null;
+    // The listener of the commands of the shell, told at once. A run reads the quit and
+    // the skip when it reaches its boundary; a session that outlives one run — the agent
+    // of the terminal — has to learn them as they come, and to tell the quit of the shell
+    // from the interrupt of the operator.
+    let commandListener = null;
 
     /**
      * Ask the operator a question and wait for the answer.
@@ -151,6 +156,35 @@ export function createWorkerInput({ send = () => {}, stderr = process.stderr, on
         },
 
         /**
+         * Listen to the commands of the shell as they come.
+         *
+         * The listener sees every command before the channel applies it — `quit`, `abort`
+         * and `skip`, with the frame of the command. The frame of the abort says where it
+         * came from: the shell marks its own `/quit` with `reason: 'quit'`, and the
+         * interrupt of the operator carries nothing.
+         *
+         * @param {((name: string, frame: object) => void)|null} handler
+         * @returns {void}
+         */
+        onCommand(handler) {
+            commandListener = typeof handler === 'function' ? handler : null;
+        },
+
+        /**
+         * End every question that nobody will answer.
+         *
+         * A question of a run that was cancelled has no operator anymore: its promise
+         * ends with an empty answer, and the question is not pending anymore.
+         * @returns {number} how many questions were ended
+         */
+        cancelQuestions() {
+            const count = questions.size;
+            for (const resolve of questions.values()) resolve('');
+            questions.clear();
+            return count;
+        },
+
+        /**
          * Receive one frame from the shell.
          * @param {unknown} frame
          * @returns {boolean} whether the frame was accepted
@@ -170,6 +204,7 @@ export function createWorkerInput({ send = () => {}, stderr = process.stderr, on
             }
             if (frame.type === WORKER_FRAME.command) {
                 const name = String(frame.name ?? '').trim().toLowerCase();
+                commandListener?.(name, frame);
                 if (name === 'skip') {
                     const target = frame.target ? String(frame.target).trim().toLowerCase() : null;
                     state.addSkip(target, state.location());
@@ -272,7 +307,7 @@ export async function mainWorker(argv = []) {
     send(createWorkerFrame(WORKER_FRAME.ready, { pid: process.pid }));
     let code = 1;
     try {
-        code = await main(argv, { renderer, input });
+        code = await main(argv, { renderer, input, send });
     } catch (error) {
         send(createWorkerFrame(WORKER_FRAME.error, { message: error?.message ?? String(error) }));
         code = 1;

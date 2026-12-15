@@ -42,6 +42,7 @@ ai-serve --help
 | `ai-serve tools [--json]` | The list of the tools of the package: the name, the category, the risk, the description. |
 | `ai-serve skills [--json]` | The list of the installed Agent Skills of the project and the user. |
 | `ai-serve agent "<task>" [--cwd dir] [--role name]` | A one-off task as an AI agent. Without a role the agent analyzes, plans and does the work. |
+| `ai-serve agent [--cwd dir] [-m id]` | In a terminal, without a task: the agent of the terminal. It waits for the first task or command at the operator line. |
 | `ai-serve complete --file <path> --line <n>` | A one-off completion for the file and the line. The answer is the text to insert. |
 | `ai-serve services [list\|add\|add-mcp\|remove]` | The outside services: their state, their addresses, their tokens. |
 | `ai-serve config` | The resolved configuration, with the secrets shortened. |
@@ -69,6 +70,44 @@ The events of the runs are shown in the dashboard as they happen: the tools the 
 the answers of the model, the questions and the warnings. The signal of the shell reaches the
 worker, so the service does not stay alive when the shell that started it is gone.
 
+### The agent of the terminal
+
+`ai-serve agent` **without a task** is another way to the agent — the way of the operator who
+has a terminal and no editor open:
+
+```bash
+ai-serve agent            # in a terminal: the agent waits at the operator line
+```
+
+The shell opens and **nothing runs**: no run, no request to the model, until a line is typed.
+A line is a task or a command.
+
+```bash
+text                 the next task of the agent — it becomes a run of the agent behind the bus
+/mode <id>           ask | plan | code | auto | chat — the tools of the agent and its budget of the turns
+/model <id>          the model of the next runs; "default" is the model of the house
+/approve <mode>      ask | read | write | all — how much is asked before a tool runs
+/new                 a new dialog: the agent forgets the questions and the answers of the old one
+/help, /quit         the commands of the session
+```
+
+The left pane of the dashboard is the dialog — the tasks and the answers, the newest at the
+bottom; the right pane is the live log of the tools; the thought of the model streams above the
+operator line, and `Shift+↑/↓` scrolls it back.
+
+Every task is a run of the same agent the extension of the house gets over the WebSocket — the
+same tools, the same rights, the same memory of the dialog. The session is a client of the bus
+that lives in the memory of the worker: nothing is listened on, no port is taken and
+`serve.json` is not written, so the session works next to a running service and without one.
+When the run ends the session waits again, and the next task continues the dialog.
+
+The rights start where the gate of the editor starts: the reading goes free, and a write or a
+command asks the operator. The answer is `yes`, `no`, `always` (the tool is remembered for the
+session) or `abort` (the run stops too). A line typed while the agent works is taken when the
+run ends; `Ctrl+C` stops the run at once and leaves the session waiting, and `/quit` leaves the
+session. Without a terminal — a pipe, a redirect, `--json`, `--headless` — there is nobody to
+type the task, and the command without a task is a usage error as before.
+
 ### Examples
 
 ```bash
@@ -78,6 +117,7 @@ ai-serve serve --port 8765            # the bus, the HTTP part and the MCP endpo
 
 ai-serve agent "name the entry points of this project" --cwd .
 ai-serve agent "find the slow tests" --role analyzer
+ai-serve agent --cwd .        # the agent of the terminal: it waits for the first task
 ai-serve complete --file src/index.js --line 42 --language js
 
 ai-serve services add other --url ws://127.0.0.1:9000 --token <token>

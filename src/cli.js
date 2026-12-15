@@ -2,7 +2,7 @@
  * @file src/cli.js
  * @module cli
  * @purpose Parse argv, dispatch the commands, and map the failures to the exit codes.
- * @depends node:module, cli/parser, cli/compatibility, cli/doctor, config, help
+ * @depends node:module, cli/parser, cli/compatibility, cli/doctor, cli/pm2, cli/agent-session, config, help
  * @exports EXIT, main
  * @ai.tags cli, dispatch
  * @ai.hint keep
@@ -17,6 +17,7 @@ import { checkNodeVersion } from './cli/compatibility.js';
 import { createPlainRenderer, createRenderer, detectMode } from './cli/renderer.js';
 import { runDoctor, formatDoctor } from './cli/doctor.js';
 import { commandPm2 } from './cli/pm2.js';
+import { runAgentSession } from './cli/agent-session.js';
 import { loadConfig, redactConfig } from './config.js';
 import { readMcpFile, registerService, removeService, registerMcpServer, removeMcpServer } from './config/parser.js';
 import { defaultHome, homeConfigFile, homeMcpFile, serveFile } from './config/paths.js';
@@ -457,14 +458,19 @@ async function commandMcp(opts) {
  * Without a role the agent analyzes the task, plans the work and does it. With a role
  * it runs that role alone: `analyzer`, `director`, `executor`, `tooler` or `suggester`.
  *
+ * Without a task — in a terminal — the command is the agent of the terminal
+ * (`runAgentSession`): the shell opens, nothing runs, and the agent waits for the first
+ * task or command of the operator.
+ *
  * @param {object} opts
+ * @param {{ renderer?: object|null, input?: object|null, send?: Function|null }} [context]
  * @returns {Promise<number>}
  * @ai.hint io
  */
-async function commandAgent(opts) {
+async function commandAgent(opts, context = {}) {
     const cwd = opts.cwd ? path.resolve(opts.cwd) : process.cwd();
     const task = opts.task ?? opts.positionals.join(' ').trim();
-    if (!task) return usage('The command `agent` needs a task.');
+    if (!task) return await commandAgentSession(opts, context, cwd);
 
     let config;
     try {
@@ -583,6 +589,49 @@ async function commandAgent(opts) {
         if (proxy) await proxy.close();
     }
     return EXIT.ok;
+}
+
+/**
+ * The `agent` command without a task: the agent of the terminal.
+ *
+ * In a terminal the command opens the graphical shell, and the shell gives the worker its
+ * operator channel. The session then **waits**: no run and no request to the model until
+ * the operator types a task or a command. Without the channel — a pipe, a redirect, the
+ * machine modes of the CLI — there is nobody to type the task, so the command is a usage
+ * error, as it always was.
+ *
+ * @param {object} opts
+ * @param {{ renderer?: object|null, input?: object|null, send?: Function|null }} context
+ * @param {string} cwd
+ * @returns {Promise<number>}
+ * @ai.hint io
+ */
+async function commandAgentSession(opts, context, cwd) {
+    const input = context.input ?? null;
+    if (opts.role || input?.interactive !== true) {
+        return usage('The command `agent` needs a task.');
+    }
+    let config;
+    try {
+        config = await loadConfig({ configPath: opts.configPath, cwd });
+    } catch (error) {
+        console.error(error?.message ?? String(error));
+        return EXIT.failure;
+    }
+    try {
+        return await runAgentSession({
+            config,
+            cwd,
+            model: opts.model,
+            input,
+            renderer: context.renderer ?? null,
+            send: context.send ?? null,
+        });
+    } finally {
+        // The tunnels, the mounts and the connections to the machines of the user: a
+        // socket to another machine must not outlive the session.
+        await closeRemote().catch(() => {});
+    }
 }
 
 /**
@@ -1200,14 +1249,16 @@ function maskToken(token) {
  * Main entry point: parse the arguments and dispatch the command.
  *
  * The renderer may come from the worker: the graphical shell runs the same command in its
- * own process and listens to the events over the protocol.
+ * own process and listens to the events over the protocol. The channel to the shell comes
+ * with it (`send`): a command that feeds the dashboard itself — the agent of the
+ * terminal — sends its events through it.
  * @param {string[]} argv
- * @param {{ renderer?: object|null, input?: object|null }} [options]
+ * @param {{ renderer?: object|null, input?: object|null, send?: Function|null }} [options]
  * @returns {Promise<number>} the exit code
  * @exports
  * @ai.hint io
  */
-export async function main(argv = process.argv.slice(2), { renderer: given = null, input = null } = {}) {
+export async function main(argv = process.argv.slice(2), { renderer: given = null, input = null, send = null } = {}) {
     const opts = parseArgv(argv);
     if (opts.help) {
         console.log(HELP);
@@ -1230,7 +1281,7 @@ export async function main(argv = process.argv.slice(2), { renderer: given = nul
     const renderer = given ?? (detectMode() === 'tty'
         ? createRenderer({ verbose: opts.verbose, mode })
         : createPlainRenderer({ verbose: opts.verbose, mode }));
-    const context = { renderer, input };
+    const context = { renderer, input, send };
 
     if (opts.command === 'config') {
         return await commandConfig(opts);

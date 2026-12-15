@@ -7,6 +7,11 @@
  *   classic worker output, so automation and the bridges of the house do not have to
  *   know about the terminal interface.
  *
+ *   `ai-serve agent` without a task is the agent of the terminal: the dashboard opens,
+ *   nothing runs, and the operator line takes the first task or command. The shell names
+ *   itself — `ai-serve`, not the package the shell was born in — and watches **its own**
+ *   worker: the worker belongs to the package.
+ *
  * @depends node:child_process, node:module, help, cli/parser, tui/app, tui/worker-client
  * @usedBy bin/ai-serve
  * @exports mainTui
@@ -16,7 +21,7 @@
 
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { HELP, COMMAND_NAMES } from '../help.js';
+import { HELP, COMMAND_NAMES, SESSION_HELP, SESSION_HINTS } from '../help.js';
 import { parseArgv } from '../cli/parser.js';
 import { createTuiApp } from '@u2ai/shared/tui-app';
 import { WORKER_PATH } from './worker-client.js';
@@ -108,14 +113,24 @@ export async function mainTui(argv = []) {
     const known = COMMANDS.has(String(parsed.command ?? ''));
     const command = known ? String(parsed.command) : 'serve';
     const task = known ? parsed.positionals.join(' ') : [parsed.command, ...parsed.positionals].filter(Boolean).join(' ');
+    // The agent without a task waits for the operator: the dashboard is the dialog, and
+    // the operator line says so.
+    const session = command === 'agent' && !task.trim();
     const app = createTuiApp({
         term,
         args,
         command,
-        task,
+        task: session ? `agent · ${process.cwd()}` : task,
         cwd: process.cwd(),
         env: process.env,
         ascii: Boolean(parsed.flags.ascii),
+        name: 'ai-serve',
+        // **The worker of the shell belongs to the package.** The shell of the house is
+        // shared, and the worker it watches is the one of ai-serve.
+        worker: WORKER_PATH,
+        ...(session
+            ? { pane: 'dialog', hints: SESSION_HINTS, help: SESSION_HELP, steerNotice: 'Taken when the run ends' }
+            : {}),
     });
     const result = await app.run();
     for (const item of result.outputs ?? []) {

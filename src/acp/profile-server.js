@@ -19,8 +19,8 @@
  *   speaks the bus, and any editor of the world, that speaks ACP.
  *
  * @depends tools/tools, server/agent, roles/index, acp/profile
- * @usedBy cli, acp/index
- * @exports createServerProfile, SERVER_MODES
+ * @usedBy cli, acp/index, cli/agent-session
+ * @exports createServerProfile, SERVER_MODES, MODE_INSTRUCTIONS
  * @ai.tags acp, profile, server
  * @ai.hint io
  */
@@ -114,8 +114,9 @@ export function serverMode(modeId) {
  * catalog of the tools of the session is not enough of a rule.
  *
  * @type {Readonly<Record<string, string>>}
+ * @exports
  */
-const MODE_INSTRUCTIONS = Object.freeze({
+export const MODE_INSTRUCTIONS = Object.freeze({
     ask: [
         'You are the assistant of a code editor. Answer the question of the user.',
         'You may read the project, and you may not change anything: you have no tool that writes.',
