@@ -12,6 +12,7 @@ import {
     familyLadder, familyModels, familyName, groupLadder, groupMembers, groupName, resolveModelRef,
 } from '@u2ai/shared/model-refs';
 import { fallbackChain } from '@u2ai/shared/openai-fallback';
+import { getModelProfile, snapEffort } from '@u2ai/shared/model';
 import { resolveRoleSettings } from '../src/roles/index.js';
 import { defaults } from '../src/config/defaults.js';
 
@@ -44,6 +45,27 @@ test('a family answers with the cheapest member that takes the effort', () => {
     assert.equal(resolveModelRef('family:mixed', ladder, { effort: 'max' }), 'openai/gpt-6.1-terra');
 });
 
+test('the DeepSeek of the 14th of December is a model of the agent, and the completion may name it', () => {
+    const config = configFor();
+    const flash = 'deepseek/deepseek-v4.1-flash-1214';
+    // The family of the agent: the snapshot of December, and no other member — the model of
+    // the completion does not stand behind it.
+    assert.deepEqual(familyModels(config, 'deepseek'), [flash]);
+    assert.equal(resolveModelRef('family:deepseek', config), flash);
+    assert.deepEqual(familyLadder(config, flash), []);
+    // A model named directly is that model and no other: the date of the name is kept.
+    assert.equal(resolveModelRef(flash, config), flash);
+    // A peer of the small models, and its card says it takes the reasoning off: the
+    // completion asks for `none`, and the card does not pull the effort up to the lowest
+    // level of thought.
+    assert.ok(groupMembers(config, 'small').some((member) => member.model === flash));
+    assert.equal(snapEffort('none', getModelProfile(flash)), 'none');
+    // The defaults are not changed: the house answers on its own models, and the completion
+    // keeps the model of the completion — the two names differ by the date.
+    assert.equal(defaults.model, 'minimax/minimax-m3.1-flash');
+    assert.equal(defaults.completion.model, 'deepseek/deepseek-v4.1-flash');
+});
+
 test('a reference names a group only with the prefix', () => {
     assert.equal(groupName('group:small'), 'small');
     assert.equal(groupName('group: small '), 'small');
@@ -62,6 +84,7 @@ test('the group of the house is a list of members with the limits of their conte
         'minimax/minimax-m3.1-flash',
         'z-ai/glm-5.3-flashx',
         'deepseek/deepseek-v4.1-flash',
+        'deepseek/deepseek-v4.1-flash-1214',
         'qwen/qwen4-35b-a3b',
     ]);
     assert.equal(members[1].maxContext, 100_000);
@@ -89,7 +112,7 @@ test('the peers of the group stand behind the model in the chain of the fallback
     const config = configFor();
     assert.deepEqual(
         groupLadder(config, 'openai/gpt-6-luna'),
-        ['anthropic/claude-haiku-5.5', 'google/gemini-3.8-flash', 'minimax/minimax-m3.1-flash', 'z-ai/glm-5.3-flashx', 'deepseek/deepseek-v4.1-flash', 'qwen/qwen4-35b-a3b'],
+        ['anthropic/claude-haiku-5.5', 'google/gemini-3.8-flash', 'minimax/minimax-m3.1-flash', 'z-ai/glm-5.3-flashx', 'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-1214', 'qwen/qwen4-35b-a3b'],
     );
     assert.ok(fallbackChain(config, 'openai/gpt-6-luna').includes('anthropic/claude-haiku-5.5'));
     // A model of no group keeps the chain of the house.

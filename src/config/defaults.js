@@ -45,6 +45,11 @@ export const defaults = {
     minimax: ['minimax/minimax-m3.1-flash', 'minimax/minimax-m4'],
     glm: ['z-ai/glm-5.3-flashx', 'z-ai/glm-5.4'],
     qwen: ['qwen/qwen4-35b-a3b', 'qwen/qwen4-max'],
+    // **The DeepSeek of the agent**: the snapshot of the 14th of December 2026 — the card
+    // names the coding agents and the parallel calls of the tools. It is the one member of
+    // the family: the model of the completion (`deepseek/deepseek-v4.1-flash`) does not stand
+    // behind it, because a rung of a family is a model the agent falls back to.
+    deepseek: ['deepseek/deepseek-v4.1-flash-1214'],
   },  /**
    * The groups of models: a named list of models of one kind — the small and the budget
    * models of the house.
@@ -63,6 +68,9 @@ export const defaults = {
       { model: 'minimax/minimax-m3.1-flash' },
       { model: 'z-ai/glm-5.3-flashx' },
       { model: 'deepseek/deepseek-v4.1-flash' },
+      // The DeepSeek of the agent takes the reasoning off without a refusal: a peer of the
+      // small actions too.
+      { model: 'deepseek/deepseek-v4.1-flash-1214' },
       { model: 'qwen/qwen4-35b-a3b' }
     ],
   },

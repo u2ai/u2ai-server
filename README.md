@@ -263,10 +263,18 @@ next member answers in its place.
   "modelFamilies": {
     "gpt": ["openai/gpt-6.1-terra", "openai/gpt-6.2-sol"],
     "gemini": ["google/gemini-4-hydrogen", "google/gemini-4-neon"],
-    "claude": ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5"]
+    "claude": ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5"],
+    "deepseek": ["deepseek/deepseek-v4.1-flash-1214"]
   }
 }
 ```
+
+The `deepseek` family is a model of the **agent**: `deepseek/deepseek-v4.1-flash-1214` is the
+snapshot of the DeepSeek V4.1 Flash of the 14th of December 2026 — the card names the coding
+agents and the parallel calls of the tools. The snapshot takes the reasoning off without a
+refusal, so the completion may name it too: it is the cheaper of the two DeepSeek. The two
+names differ by the date, and they are two models — `deepseek/deepseek-v4.1-flash` stays the
+model of the completion by default.
 
 A group is a named list of models of one kind — the small and the budget models of the house.
 The members of a group are peers: the one that fits the work answers. A member may name the
@@ -281,7 +289,10 @@ the context of the role is bigger than the limit.
       { "model": "anthropic/claude-haiku-5.5", "maxContext": 100000 },
       { "model": "google/gemini-3.8-flash" },
       { "model": "minimax/minimax-m3.1-flash" },
-      { "model": "z-ai/glm-5.3-flashx" }
+      { "model": "z-ai/glm-5.3-flashx" },
+      { "model": "deepseek/deepseek-v4.1-flash" },
+      { "model": "deepseek/deepseek-v4.1-flash-1214" },
+      { "model": "qwen/qwen4-35b-a3b" }
     ]
   }
 }
