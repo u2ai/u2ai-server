@@ -334,7 +334,11 @@ test('a command of the session changes the next run, and an unknown command runs
 // --- the rights ----------------------------------------------------------------------------------
 
 test('a write asks the operator, and a refusal reaches the model', async () => {
-    const h = session({ answers: [withCalls('', [{ name: 'write_file', arguments: { path: 'refused.txt', content: 'hello' } }]), answerOf('I could not write it.')] });
+    const h = session({ answers: [
+        withCalls('', [{ name: 'write_ready', arguments: {} }]),
+        withCalls('', [{ name: 'write_file', arguments: { path: 'refused.txt', content: 'hello' } }]),
+        answerOf('I could not write it.'),
+    ] });
 
     await h.answer('write refused.txt');
     const question = await h.answer('no', (frame) => frame.question !== SESSION_PROMPT);
@@ -342,7 +346,7 @@ test('a write asks the operator, and a refusal reaches the model', async () => {
 
     await waitFor(() => h.of('session.answer').length >= 1);
     // The model is told that the tool was not allowed.
-    assert.match(textOf(h.client.calls[1]), /write_file was not allowed/);
+    assert.match(textOf(h.client.calls[2]), /write_file was not allowed/);
     await assert.rejects(readFile(path.join(ROOT, 'refused.txt')));
 
     h.command('abort', { reason: 'quit' });
@@ -351,6 +355,7 @@ test('a write asks the operator, and a refusal reaches the model', async () => {
 
 test('"always" remembers the tool for the session, and the reading never asks', async () => {
     const h = session({ answers: [
+        withCalls('', [{ name: 'write_ready', arguments: {} }]),
         withCalls('', [
             { name: 'write_file', arguments: { path: 'notes.txt', content: 'one' } },
             { name: 'write_file', arguments: { path: 'notes.txt', content: 'two' } },
@@ -367,8 +372,8 @@ test('"always" remembers the tool for the session, and the reading never asks', 
     const questions = h.frames.filter((frame) => frame.type === 'question' && frame.question !== SESSION_PROMPT);
     assert.equal(questions.length, 1);
     assert.equal(await readFile(path.join(ROOT, 'notes.txt'), 'utf8'), 'two');
-    // One request with the two calls, and one with their answers.
-    assert.equal(h.client.calls.length, 2);
+    // The gate turn, the write turn and the answer turn.
+    assert.equal(h.client.calls.length, 3);
 
     h.command('abort', { reason: 'quit' });
     assert.equal(await h.done, 0);
@@ -522,7 +527,11 @@ test('the worker of the shell opens the session and waits for the first task', a
 });
 
 test('the run of the session leaves the house of the project as every run of the bus does', async () => {
-    const h = session({ answers: [withCalls('', [{ name: 'write_file', arguments: { path: 'made.txt', content: 'made' } }]), answerOf('Made.')] });
+    const h = session({ answers: [
+        withCalls('', [{ name: 'write_ready', arguments: {} }]),
+        withCalls('', [{ name: 'write_file', arguments: { path: 'made.txt', content: 'made' } }]),
+        answerOf('Made.'),
+    ] });
     await h.answer('make the file');
     const question = await h.answer('yes', (frame) => frame.question !== SESSION_PROMPT);
     assert.match(question.question, /Allow write_file/);

@@ -25,6 +25,7 @@
 
 import path from 'node:path';
 import { readFile, readdir, open, stat } from 'node:fs/promises';
+import { builtinSkillsDir } from './guidance.js';
 
 /** The marker of the frontmatter of a skill file. */
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
@@ -99,7 +100,9 @@ export function skillsDirectory(config = null) {
  * - `.agents/skills` — the layout of OpenCode (and of Codex, Cursor and the others);
  * - `skills` — the layout of OpenClaw, in the project itself;
  * - `~/.agents/skills` — the global layout of the same agents;
- * - `~/.openclaw/skills` — the global layout of OpenClaw.
+ * - `~/.openclaw/skills` — the global layout of OpenClaw;
+ * - `skills/` of the package — the packs bundled with the server, last: a copy in the
+ *   project or in the home wins over the bundled pack.
  *
  * @param {string} root
  * @param {{ env?: object, extraDirs?: string[] }} [options]
@@ -118,6 +121,7 @@ export function skillDirectories(root, { env = process.env, extraDirs = [] } = {
         ...(Array.isArray(extraDirs) ? extraDirs.filter(Boolean) : []),
         path.join(home, '.agents', 'skills'),
         path.join(home, '.openclaw', 'skills'),
+        builtinSkillsDir(),
     ];
 }
 

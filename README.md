@@ -23,7 +23,7 @@ ai-serve --help
 | The MCP server (`src/server/mcp.js`) | JSON-RPC 2.0 without an SDK: `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`. Stdio or HTTP. |
 | The ACP agent (`src/acp/*`) | The Agent Client Protocol: `initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/request_permission`, `session/list`, `session/close`. Stdio, for any editor. |
 | The stdio transports (`src/server/stdio.js`, `src/client/stdio.js`) | The line of JSON that goes in and the line of JSON that comes out: the server of the package and the child process of an outside server. |
-| The tools (`src/tools/*`) | The catalog of the agent: the filesystem, the terminal, the map of the workspace, the suggestions, the eye (the screenshot of the page), the pictures (the `ai-image` CLI of the house), the hand-over to a sub-agent. |
+| The tools (`src/tools/*`) | The catalog of the agent: the filesystem, the terminal, the map of the workspace, the suggestions, the eye (the screenshot of the page), the pictures (the `ai-image` CLI of the house), the hand-over to a sub-agent, the web standard (`web_rules`, `web_guidance`, `web_setup`, `web_check`). |
 | The roles (`src/roles/*`) | The loop of the agent: the analyzer, the director, the executor, the tooler, the suggester. |
 | The sub-agents (`src/agent/subagent.js`) | The hand-over of a bounded task to a separate worker — a thread or a process — that inherits the role, the tools, the rights and the API data of the run. |
 | The OpenAI layer (`src/openai/*`) | The Responses API first, the Chat Completions as the fallback, the rotation of the backends with the retries. |
@@ -830,6 +830,16 @@ ai-serve skills --json
 
 The MCP server publishes the catalogue as the resource `ai-serve://skills` and exposes
 `read_skill` as an ordinary MCP tool.
+
+The server bundles the pack `modern-web-guidance` (`skills/modern-web-guidance`): the guides
+of the modern web platform are read offline through the `web_guidance` tool (`query` to search,
+`ids` to read the matching guides). The `web_rules` tool returns the full standard of the web
+work — `setup`, `markup`, `styles`, `code`, `consistency`; a run that sees a web project gets the
+short brief of that standard in its instructions. `web_setup` scaffolds a missing web project
+(`package.json`, `vite.config.js`, `index.html`, the entry script importing the stylesheet, the
+entry stylesheet, `.rules`), adds the style compiler and checks readiness; `web_check` compares
+the class names, ids, states, tokens, styles wiring and assets across markup, styles and scripts
+and reports the mismatches without a model. All four tools are behind the `tools.web` flag.
 
 Role-specific packs live in `~/.ai-serve/skills` (or in `skills.dir` from the configuration).
 A file named after a role belongs to that role; `shared.md` belongs to every role. A directory

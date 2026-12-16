@@ -29,6 +29,7 @@ import { assetPart, scrubDataUrls } from '@u2ai/shared/data-urls';
 import { resolveModelRef, rankPath } from '@u2ai/shared/model-refs';
 import { toolDefinitions, toolCategory } from '../tools/tools.js';
 import { collectRoleContext } from '../agent/context.js';
+import { webWorkNote } from '../agent/web.js';
 import { ROLE_SUBAGENT_NAMES, roleSubagentNote } from '../agent/role-subagent.js';
 import {
     buildSkillInstructions,
@@ -360,6 +361,7 @@ export async function runRole(role, {
     if (!client) throw new Error('The role needs an API client.');
     const settings = resolveRoleSettings(config, role);
     let contextText = context?.text ?? null;
+    let contextCard = context?.card ?? null;
     if (contextText === null && settings.context) {
         const collected = await collectRoleContext({
             root,
@@ -368,6 +370,7 @@ export async function runRole(role, {
             home: config?.home ?? null,
         });
         contextText = collected.text;
+        contextCard = collected.card ?? null;
     }
     const catalog = roleToolNames(config, role);
     const directTools = ROLE_TOOLS[role] === 'none' ? [] : catalog;
@@ -385,9 +388,17 @@ export async function runRole(role, {
         : [];
     const skillCatalogue = buildSkillInstructions(availableSkills);
     const skillInstructions = [roleSkillText, skillCatalogue].filter(Boolean).join('\n\n');
+    // The web work gets the web standard: the short brief in the instructions, the full
+    // text through the `web_rules` tool when the role writes a web file.
+    const webNote = webWorkNote({
+        tools: handOverTools,
+        card: contextCard,
+        task,
+    });
     const instructions = [
         ROLE_PROMPTS[role],
         settings.instructions,
+        webNote,
         skillInstructions,
         mayHandOver ? roleSubagentNote(ROLE_SUBAGENT_NAMES) : '',
     ].filter(Boolean).join('\n\n');

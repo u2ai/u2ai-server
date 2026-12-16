@@ -38,12 +38,20 @@ async function projectWithPack(name = 'big-pack', body = 'x'.repeat(64 * 1024)) 
 test('the catalogue holds the name and the description of a pack, and not its body', async () => {
   const { root, home } = await projectWithPack();
   const skills = await discoverSkills(root, { env: { HOME: home } });
-  assert.equal(skills.length, 1);
-  assert.equal(skills[0].name, 'big-pack');
-  assert.equal(skills[0].description, 'A pack with a big body.');
+  const pack = skills.find((skill) => skill.name === 'big-pack');
+  assert.ok(pack);
+  assert.equal(pack.description, 'A pack with a big body.');
   // The body is not in the catalogue: it comes when the model opens the pack.
-  assert.equal(skills[0].body, undefined);
+  assert.equal(pack.body, undefined);
   assert.match(buildSkillInstructions(skills), /big-pack/);
+});
+
+test('the bundled pack of the modern web guidance is in the catalogue', async () => {
+  const { root, home } = await projectWithPack();
+  const skills = await discoverSkills(root, { env: { HOME: home } });
+  const guidance = skills.find((skill) => skill.name === 'modern-web-guidance');
+  assert.ok(guidance, 'the bundled pack ships with the server');
+  assert.match(guidance.description || '', /modern web/);
 });
 
 test('reading a pack gives its body', async () => {

@@ -25,6 +25,61 @@ export {
     loadRolePacks,
     skillsForRole,
 } from './agent/skills.js';
+export {
+    GUIDANCE_SKILL,
+    GUIDANCE_SOURCE,
+    builtinSkillsDir,
+    guidanceSkillDir,
+    guidesDir,
+    guideIndex,
+    guidanceCategories,
+    searchGuides,
+    readGuide,
+    runGuidanceCli,
+    guidanceSearchText,
+    guidanceRetrieveText,
+    guidanceCatalogText,
+    guidanceFromCli,
+} from './agent/guidance.js';
+export {
+    WEB_RULE_KINDS,
+    WEB_RULES,
+    WEB_BRIEF,
+    webRuleKinds,
+    webRulesText,
+    isWebProject,
+    webWorkNote,
+} from './agent/web.js';
+export {
+    markupClasses,
+    markupIds,
+    anchorIds,
+    styleClasses,
+    styleIds,
+    scriptClasses,
+    scriptIds,
+    styleReferences,
+    resolveStyleRef,
+    validateStyleRefs,
+    checkMarkupStyles,
+    checkWiring,
+    checkAssets,
+    checkTokens,
+    webCheckText,
+    checkWebProject,
+} from './agent/web-check.js';
+export {
+    SCAFFOLD_VERSIONS,
+    FRAMEWORKS,
+    detectPackageManager,
+    manifestMissingPackages,
+    ensureScaffold,
+    ensureStyleCompiler,
+    applySetup,
+    installDependencies,
+    setupReadiness,
+    webSetupText,
+} from './agent/web-setup.js';
 
 export {
     buildResponsesBody,

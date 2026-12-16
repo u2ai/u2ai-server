@@ -30,12 +30,30 @@
 
 import { createClient } from '@u2ai/shared/openai-client';
 import { parseResponse, textPart, imagePart } from '@u2ai/shared/openai-responses';
+import { writeBudgetFor } from '@u2ai/shared/model';
+import { stat } from 'node:fs/promises';
 import { TOOL_NAMES, TOOL_SPECS, toolAllowed, toolDefinitions } from '../tools/tools.js';
 import { signRun } from './publish.js';
 import { createRunLog } from './runlog.js';
 import { resolveModelRef } from '@u2ai/shared/model-refs';
 import { buildSkillInstructions, discoverSkills, skillsDirectory } from '../agent/skills.js';
 import { collectRoleContext } from '../agent/context.js';
+import { webWorkNote } from '../agent/web.js';
+import { resolveInside } from '../agent/access.js';
+import {
+    BACK_REQUEST_LIMIT,
+    WRITE_CRAFT,
+    WRITE_GATE_NOTE,
+    WRITE_READY_NAME,
+    WRITE_READY_NAMES,
+    WRITE_READY_SPEC,
+    backRequestAnswer,
+    backRequestOf,
+    howOf,
+    purposeBlock,
+    purposeGuides,
+    runBackRequest,
+} from '../agent/back-request.js';
 import { createToolProxy } from '../client/proxy.js';
 import { backgroundFile as backgroundFileOf, rememberBackground } from '../agent/background.js';
 import { threadMessages } from './thread.js';
@@ -191,7 +209,7 @@ function mcpNoteOf(tools) {
  * @param {string} root the root of the run
  * @param {string} task the question of the run
  * @param {object|null} config
- * @returns {Promise<string>}
+ * @returns {Promise<{ text: string, card: object|null }>}
  * @ai.hint io
  */
 async function runContext(root, task, config) {
@@ -202,12 +220,12 @@ async function runContext(root, task, config) {
             role: 'agent',
             home: config?.home ?? null,
         });
-        return collected.text || '';
+        return { text: collected.text || '', card: collected.card ?? null };
     } catch (error) {
         // The context is a help, and a help that cannot be read is not a reason to fail
         // the work: the agent will read the project by itself.
         console.warn('[ai-serve] the context of the run failed', error);
-        return '';
+        return { text: '', card: null };
     }
 }
 
@@ -243,6 +261,59 @@ const CHAT_INSTRUCTIONS = [
     'Answer in the language of the question, and be exact.',
     VISION_INSTRUCTIONS,
 ].join(' ');
+
+/**
+ * The bare name of a tool: the name without the prefix of a client.
+ * @param {string} name
+ * @returns {string}
+ * @ai.hint pure
+ */
+export function bareToolName(name) {
+    const text = String(name ?? '');
+    const cut = text.indexOf(CLIENT_TOOL_SEPARATOR);
+    return cut >= 0 ? text.slice(cut + CLIENT_TOOL_SEPARATOR.length) : text;
+}
+
+/** The client tools that change the world. */
+const ACTION_BARE = new Set([
+    'write_file', 'replace_in_file', 'replace_text', 'delete_file', 'copy_path', 'run_command', 'run_script',
+]);
+
+/** The tools of the read: a duplicate read of an unchanged file is answered from the cache. */
+const READ_ONLY_BARE = new Set([
+    'list_files', 'read_file', 'search_files', 'scan_workspace', 'collect_context', 'read_skill',
+    'web_guidance', 'web_rules', 'web_check', 'skills_search', 'subagent', 'suggest', 'view_image',
+    'call_ai_memory', 'web_search', 'fetch_url', 'ssh_hosts', 'ssh_list_files', 'ssh_search_files',
+    'screenshot', 'browser_open',
+]);
+
+/**
+ * Whether the tool is an action — a write or a command — and therefore waits for the write gate.
+ * @param {{ name?: string, category?: string|null }} tool
+ * @returns {boolean}
+ * @ai.hint pure
+ */
+export function isActionTool(tool) {
+    const name = String(tool?.name ?? '');
+    if (WRITE_READY_NAMES.includes(name)) return false;
+    if (tool?.category === 'write' || tool?.category === 'exec') return true;
+    if (tool?.category === 'read') return false;
+    return ACTION_BARE.has(bareToolName(name));
+}
+
+/**
+ * Whether the tool name is an action in the given catalog.
+ * @param {string} name
+ * @param {Array<{ name: string, category?: string|null }>} catalog
+ * @returns {boolean}
+ * @ai.hint pure
+ */
+export function isActionToolName(name, catalog = []) {
+    if (WRITE_READY_NAMES.includes(name)) return false;
+    const found = Array.isArray(catalog) ? catalog.find((tool) => tool?.name === name) : null;
+    if (found) return isActionTool(found);
+    return ACTION_BARE.has(bareToolName(name));
+}
 
 /**
  * The tools the configuration allows.
@@ -667,6 +738,229 @@ export function createServerAgent({
     });
 
     /**
+     * The state of one run: the write gate, the read cache and the back request counter.
+     *
+     * The state lives in the run, not on the disk: it starts empty with every run and
+     * dies with it. A write clears the read cache, because the world changed under it.
+     *
+     * @param {Array<object>} catalog the tools of the run, as the model knows them
+     * @returns {object}
+     * @ai.hint pure
+     */
+    const createRunState = (catalog = []) => ({
+        catalog: Array.isArray(catalog) ? catalog : [],
+        gate: {
+            gated: Array.isArray(catalog) && catalog.some((tool) => isActionTool(tool)),
+            open: false,
+            readyAtTurnStart: false,
+            signaledTurn: 0,
+            purpose: '',
+            purposeApplied: false,
+            estimate: null,
+            budget: null,
+            guides: '',
+            craftSent: false,
+        },
+        cache: new Map(),
+        backRequests: 0,
+        turn: 0,
+        model: null,
+        effort: null,
+    });
+
+    /**
+     * The tools the model sees in one turn: before the gate opens only the read tools and
+     * the gate itself; after the gate opens the whole catalog.
+     *
+     * @param {Array<object>} tools the tools of the run
+     * @param {object|null} state the state of the run
+     * @returns {Array<object>}
+     * @ai.hint pure
+     */
+    const toolsForTurn = (tools, state) => {
+        if (!state?.gate?.gated) return tools;
+        const gateSpec = {
+            name: WRITE_READY_SPEC.name,
+            description: WRITE_READY_SPEC.description,
+            parameters: WRITE_READY_SPEC.parameters,
+            category: WRITE_READY_SPEC.category,
+        };
+        if (state.gate.open) {
+            // The gate stays in the catalog after it opens: the model uses it for the
+            // back requests — each one asks the model for the text of one file.
+            return [...tools.filter((tool) => !WRITE_READY_NAMES.includes(String(tool?.name ?? ''))), gateSpec];
+        }
+        return [...tools.filter((tool) => !isActionTool(tool)), gateSpec];
+    };
+
+    /**
+     * The text of a file on the disk, for a back request: the current copy must be whole,
+     * not cut by the context limit of the read.
+     * @param {string} rootDir the root of the project
+     * @param {string} rel the path of the file
+     * @returns {Promise<string>}
+     * @ai.hint io
+     */
+    const currentTextOf = async (rootDir, rel) => {
+        try {
+            const { abs } = await resolveInside(rootDir, String(rel ?? ''), { allowRoot: false });
+            const bytes = await readFile(abs);
+            if (bytes.length > 2 * 1024 * 1024) return '';
+            return bytes.toString('utf8');
+        } catch {
+            return '';
+        }
+    };
+
+    /** Publish one event of the gate and the back request to the bus and the observer. */
+    const emit = (run, observer, event) => {
+        publish(run.id, event);
+        if (typeof observer === 'function') observer(event);
+    };
+
+    /**
+     * Handle a call of the write gate: open the gate, bring the craft and the guides of the
+     * purpose, and — when `path` and `prompt` are given — make the back request.
+     *
+     * @param {object} run
+     * @param {object} frame
+     * @param {object} state
+     * @param {object} args
+     * @param {AbortSignal|null} signal
+     * @param {object[]|null} sink
+     * @param {string|null} callId
+     * @param {Function|null} observer
+     * @returns {Promise<{ ok: boolean, output: string, summary: string, changes: object[], error: string|null }>}
+     * @ai.hint io
+     */
+    const writeGate = async (run, frame, state, args, signal, sink, callId, observer) => {
+        const gate = state.gate;
+        const base = rootOf(run, frame);
+        const result = (ok, output, summary, changes = [], error = null) => ({ ok, output, summary, changes, error });
+        if (!gate.gated) {
+            return result(true, 'write_ready is not a tool of this run: it has no writing tools to unlock.', 'write gate: no writing tools');
+        }
+        const back = backRequestOf(args);
+        if (gate.open && !back.wanted) {
+            return result(true, 'Write-ready was already signaled; continue with the requested action.', 'write gate already open');
+        }
+        const firstOpen = !gate.open;
+        gate.open = true;
+        gate.signaledTurn = state.turn;
+        const estimate = Number(args?.outputTokens);
+        if (Number.isFinite(estimate) && estimate > 0) gate.estimate = estimate;
+        gate.budget = writeBudgetFor(state.model, config, null, gate.estimate);
+        const saidPurpose = String(args?.purpose ?? '').trim();
+        if (saidPurpose) gate.purpose = saidPurpose;
+        if (firstOpen) {
+            emit(run, observer, {
+                type: 'write.ready',
+                callId,
+                purpose: gate.purpose || null,
+                outputTokens: gate.estimate,
+                maxOutputTokens: gate.budget,
+                path: typeof args?.path === 'string' && args.path.trim() ? args.path.trim() : null,
+            });
+        }
+        const changes = [];
+        let backDone = null;
+        const summaryParts = [firstOpen ? 'write gate opened' : 'write gate already open'];
+        if (back.wanted && state.backRequests < BACK_REQUEST_LIMIT) {
+            state.backRequests += 1;
+            const mode = howOf(back.how);
+            const previous = await currentTextOf(base, back.path);
+            const budget = writeBudgetFor(state.model, config, null, back.estimate ?? gate.estimate);
+            emit(run, observer, {
+                type: 'back.request',
+                callId,
+                path: back.path,
+                prompt: back.prompt,
+                purpose: gate.purpose || null,
+                mode: mode.mode,
+                from: back.from || null,
+                to: back.to || null,
+                maxOutputTokens: budget,
+            });
+            const client = await api().catch(() => null);
+            const proxy = await mcpProxy();
+            backDone = await runBackRequest({
+                client,
+                config,
+                model: state.model ?? (typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : model ?? config?.model ?? null),
+                effort: state.effort ?? frame?.effort ?? null,
+                path: back.path,
+                prompt: back.prompt,
+                purpose: gate.purpose,
+                how: back.how,
+                estimate: back.estimate ?? gate.estimate,
+                budget,
+                from: back.from,
+                to: back.to,
+                root: base,
+                current: previous,
+                signal,
+                notify: null,
+                // **The write goes through the same road as a tool call.** When the editor
+                // holds the tool of the file system (the bus with a client), the editor
+                // writes through the VSCode API; otherwise the server writes the file.
+                write: async (rel, content) => {
+                    // **The file system of the editor first.** In a session of the protocol
+                    // with the file system of the client, the editor writes through its own
+                    // API (the unsaved buffers and the undo of the editor stay in the game).
+                    if (typeof state.writer === 'function') {
+                        await state.writer(rel, content);
+                        return `wrote ${rel}`;
+                    }
+                    // On the bus the editor holds `write_file` (the editor claimed it), so
+                    // the call goes to the editor through the VSCode API; with no holder
+                    // the server writes the file itself with its own gate.
+                    const answer = await hub.runTool(run.id, 'write_file', { path: rel, content }, {
+                        root: base,
+                        config,
+                        signal,
+                        approve: frame?.approve ?? approve,
+                        client,
+                        mcpTools: Array.isArray(proxy?.tools) ? proxy.tools : [],
+                        callMcp: proxy ? (toolName, toolArgs) => proxy.call(toolName, toolArgs) : null,
+                    });
+                    if (!answer?.ok) throw new Error(answer?.error ?? 'The file could not be written.');
+                    return typeof answer.output === 'string' ? answer.output : '';
+                },
+            });
+            if (backDone.ok) {
+                state.cache.clear();
+                changes.push({ op: previous ? (backDone.mode === 'patch' ? 'edit' : 'overwrite') : 'create', path: backDone.path });
+            }
+            if (sink && changes.length) sink.push(...changes);
+            emit(run, observer, {
+                type: 'back.result',
+                callId,
+                path: backDone.path,
+                ok: backDone.ok,
+                bytes: backDone.bytes,
+                mode: backDone.mode,
+                error: backDone.error ?? null,
+                edits: Array.isArray(backDone.edits) ? backDone.edits : null,
+                state: typeof backDone.state === 'string' ? backDone.state.slice(0, 24000) : '',
+            });
+            summaryParts.push(backDone.ok ? `wrote ${backDone.path}` : `back request failed: ${backDone.error ?? 'unknown error'}`);
+        } else if (gate.purpose) {
+            gate.guides = await purposeGuides(gate.purpose, { path: '' }).catch(() => '');
+        }
+        let output = gate.estimate === null
+            ? 'Write-ready. The writing tools are open for the next turn: write the files in one turn, several calls together. A back request writes a file for you in a separate narrow request of its own.'
+            : `Write-ready. The writing tools are open for the next turn, and the write is budgeted at ${gate.budget} tokens. Write the files in one turn, several calls together. A back request writes a file for you in a separate narrow request with that budget.`;
+        if (gate.purpose) output += ` The purpose of the write is «${gate.purpose}».`;
+        if (backDone) {
+            output += ' ' + backRequestAnswer(backDone);
+        } else if (back.wanted) {
+            output += ` The back request was not made: ${BACK_REQUEST_LIMIT} requests per run are the limit. Write the file yourself with \`write_file\`.`;
+            summaryParts.push('back request limit reached');
+        }
+        return result(true, output, summaryParts.join('; '), changes);
+    };
+
+    /**
      * Run one tool of the model: the holder of the tool runs it, or the server does.
      * @param {object} run
      * @param {object} frame
@@ -677,7 +971,7 @@ export function createServerAgent({
      * @returns {Promise<{ ok: boolean, output: string, summary: string, changes: object[], error: string|null }>}
      * @ai.hint io
      */
-    const runTool = async (run, frame, name, args, signal, sink = null, callId = null, observer = null) => {
+    const runTool = async (run, frame, name, args, signal, sink = null, callId = null, observer = null, state = null) => {
         // The начало вызова: без аргументов — они придут отдельно, через
         // `tool.args.done`. The редактор покажет карточку вызова, когда аргументы дойдут.
         const started = {
@@ -688,13 +982,94 @@ export function createServerAgent({
             // The id вызова: без него редактор не может связать начало и конец
             // одного вызова инструмента.
             callId,
-            category: TOOL_SPECS[name]?.category ?? null,
-            risk: TOOL_SPECS[name]?.risk ?? null,
+            category: TOOL_SPECS[name]?.category ?? (WRITE_READY_NAMES.includes(name) ? WRITE_READY_SPEC.category : null),
+            risk: TOOL_SPECS[name]?.risk ?? (WRITE_READY_NAMES.includes(name) ? WRITE_READY_SPEC.risk : null),
         };
         // The вызов уже объявлен событием `tool.call.start` из потока модели — но шина
         // читает свои кадры, и они должны быть и у неё.
         publish(run.id, started);
         if (typeof observer === 'function') observer(started);
+        const finish = (answer) => {
+            const done = {
+                type: 'tool.call.done',
+                name,
+                callId,
+                ok: Boolean(answer?.ok),
+                summary: answer?.summary || (answer?.ok ? 'done' : 'failed'),
+                changes: Array.isArray(answer?.changes) ? answer.changes : [],
+                error: answer?.error ?? null,
+                // The выход инструмента — то, что увидела модель. Без него панель
+                // показывает только «ran the tool», и пользователь не видит, почему
+                // агент спрашивает одно и то же снова.
+                output: typeof answer?.output === 'string' ? answer.output : '',
+                // The picture of a tool that looks at one: a small copy for the panel.
+                preview: answer?.preview ?? null,
+            };
+            publish(run.id, done);
+            if (typeof observer === 'function') observer(done);
+            if (sink && Array.isArray(answer?.changes)) sink.push(...answer.changes);
+            return {
+                ok: Boolean(answer?.ok),
+                output: typeof answer?.output === 'string' ? answer.output : '',
+                summary: typeof answer?.summary === 'string' ? answer.summary : '',
+                changes: Array.isArray(answer?.changes) ? answer.changes : [],
+                error: answer?.error ?? null,
+            };
+        };
+        // **The write gate.** A run with writing tools inspects first and opens the gate
+        // with `write_ready`; an action called before the gate — or in the turn of the gate
+        // itself — is not run.
+        if (state?.gate?.gated && isActionToolName(name, state.catalog) && !state.gate.readyAtTurnStart) {
+            const message = state.gate.open
+                ? 'The write gate is open, but this turn was the turn of the inspection. Write the file in the next turn: every file may be written there, several calls in one turn.'
+                : 'The tool was not run: the write gate is closed. Call `write_ready` (alias `ready_write`) first — alone or together with your reads — and write the files in the next turn.';
+            return finish({
+                ok: false,
+                output: '',
+                summary: 'write gate closed',
+                changes: [],
+                error: message,
+            });
+        }
+        if (WRITE_READY_NAMES.includes(name) && state) {
+            try {
+                return finish(await writeGate(run, frame, state, args ?? {}, signal, sink, callId, observer));
+            } catch (error) {
+                return finish({
+                    ok: false,
+                    output: '',
+                    summary: 'write gate failed',
+                    changes: [],
+                    error: error?.message ?? String(error),
+                });
+            }
+        }
+        // **The cache of the reads.** A second read of the same place of an unchanged file
+        // costs the context of the run for nothing: the answer says that the file is already
+        // read and unchanged instead of repeating its text. A write clears the cache.
+        let cacheableRead = Boolean(state?.cache) && bareToolName(name) === 'read_file' && typeof args?.path === 'string';
+        let cacheKey = '';
+        let stamp = null;
+        if (cacheableRead) {
+            try {
+                const located = await resolveInside(rootOf(run, frame), args.path, { allowRoot: false });
+                const info = await stat(located.abs);
+                stamp = `${info.size}:${info.mtimeMs ?? 0}`;
+                cacheKey = `${located.rel}|${args.start_line ?? ''}|${args.end_line ?? ''}`;
+                if (state.cache.get(cacheKey) === stamp) {
+                    return finish({
+                        ok: true,
+                        output: `The file ${located.rel} is already read in this conversation and has not changed since. Its content is above in the history; do not read it again.`,
+                        summary: `already read ${located.rel}`,
+                        changes: [],
+                        error: null,
+                    });
+                }
+            } catch {
+                // The path is not a readable file yet: the tool reports the real reason.
+                cacheableRead = false;
+            }
+        }
         let answer;
         try {
             // **The external MCP servers first.** The tool of an external server belongs to
@@ -735,31 +1110,15 @@ export function createServerAgent({
                 error: error?.message ?? String(error),
             };
         }
-        const done = {
-            type: 'tool.call.done',
-            name,
-            callId,
-            ok: Boolean(answer?.ok),
-            summary: answer?.summary || (answer?.ok ? 'done' : 'failed'),
-            changes: Array.isArray(answer?.changes) ? answer.changes : [],
-            error: answer?.error ?? null,
-            // The выход of инструмента — то, что увидела модель. Без него панель
-            // показывает только «ran the tool», и пользователь не видит, почему
-            // агент спрашивает одно и то же снова.
-            output: typeof answer?.output === 'string' ? answer.output : '',
-            // The picture of a tool that looks at one: a small copy for the panel.
-            preview: answer?.preview ?? null,
-        };
-        publish(run.id, done);
-        if (typeof observer === 'function') observer(done);
-        if (sink && Array.isArray(answer?.changes)) sink.push(...answer.changes);
-        return {
-            ok: Boolean(answer?.ok),
-            output: typeof answer?.output === 'string' ? answer.output : '',
-            summary: typeof answer?.summary === 'string' ? answer.summary : '',
-            changes: Array.isArray(answer?.changes) ? answer.changes : [],
-            error: answer?.error ?? null,
-        };
+        if (state?.cache) {
+            if (cacheableRead && answer?.ok && cacheKey && stamp) {
+                state.cache.set(cacheKey, stamp);
+            } else if (answer?.ok && isActionToolName(name, state.catalog)) {
+                // The world changed: the remembered reads are stale.
+                state.cache.clear();
+            }
+        }
+        return finish(answer);
     };
 
     /**
@@ -826,7 +1185,7 @@ export function createServerAgent({
      * @returns {Promise<object>} the parsed answer of the model
      * @ai.hint io
      */
-    const ask = async (run, { input, tools, system, signal, onEvent = null, model: asked = null, effort = null, summary = null }) => {
+    const ask = async (run, { input, tools, system, signal, onEvent = null, model: asked = null, effort = null, summary = null, maxOutputTokens = null }) => {
         const client = await api();
         // The model of the run: the frame of the client wins over the model of the house.
         // The editor names the model the user chose, and the house keeps its own for the
@@ -850,6 +1209,9 @@ export function createServerAgent({
                     // setting of the house. The panel may ask for a more detailed summary.
                     effort: effort ?? config?.reasoning?.effort ?? null,
                     summary: summary ?? config?.reasoning?.summary ?? null,
+                    // The ceiling of the answer: the write turn gets the budget that the
+                    // estimate of the write earned; a read turn gets the reduced cap.
+                    maxOutputTokens: Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : null,
                     // **The session of the run.** The requests of one run share the id, so the
                     // provider groups them. The run of the house has its own id — and the
                     // conversation of the client is the conversation of the run.
@@ -969,6 +1331,10 @@ export function createServerAgent({
         const proxy = await mcpProxy();
         const mcpTools = Array.isArray(proxy?.tools) ? proxy.tools : [];
         if (mcpTools.length) { tools.push(...mcpTools); }
+        const state = createRunState(tools);
+        // The writer of the session of the protocol: the client of the protocol writes
+        // through its own file system (`fs/write_text_file`, the editor API) when it has it.
+        state.writer = typeof request.writeFile === 'function' ? request.writeFile : null;
         // The mode of the session: он решает, чем живёт агент — его слова и его бюджет.
         const mode = String(request.mode ?? 'run');
         // The правило делегирования: без него модель не знает, что работа может уйти
@@ -980,23 +1346,33 @@ export function createServerAgent({
         //
         // The context is collected **once** for the session: the prompts of a session
         // share the project, and the card of a project does not change under the work.
-        if (!contexted.has(run.id)) {
+        let contextInfo = { text: '', card: null };
+        const collectContext = !contexted.has(run.id);
+        if (collectContext) {
             contexted.add(run.id);
-            const contextText = await runContext(base, asked, config);
-            if (contextText) {
-                content.push(textPart(`Context:\n${contextText}`));
+            contextInfo = await runContext(base, asked, config);
+            if (contextInfo.text) {
+                content.push(textPart(`Context:\n${contextInfo.text}`));
             }
         }
         const skillCatalogue = buildSkillInstructions(await discoverSkills(base, {
             extraDirs: skillsDirectory(config) ? [skillsDirectory(config)] : [],
         }));
+        const webNote = webWorkNote({
+            tools: tools.map((tool) => String(tool?.name ?? '')).filter(Boolean),
+            card: contextInfo.card,
+            task: asked,
+        });
         const handOver = tools.some((tool) => tool?.name === 'subagent') ? subagentNote(SERVER_SUBAGENT_NAMES) : '';
         // The memory of the project: the decisions that were already made.
         const memory = tools.some((tool) => tool?.name === 'call_ai_memory') ? memoryNote() : '';
+        const gateNote = state.gate.gated ? WRITE_GATE_NOTE : '';
         const system = [
             typeof request.instructions === 'string' && request.instructions.trim()
                 ? request.instructions
                 : RUN_INSTRUCTIONS,
+            gateNote,
+            webNote,
             skillCatalogue,
             memory,
             handOver,
@@ -1051,14 +1427,30 @@ export function createServerAgent({
                     seen?.({ type: 'model.changed', model: currentModel, previous });
                 }
             }
+            state.turn = turn;
+            state.gate.readyAtTurnStart = state.gate.open;
+            state.model = currentModel;
+            state.effort = frame?.effort ?? null;
+            if (state.gate.open && !state.gate.craftSent) {
+                state.gate.craftSent = true;
+                input.push({ role: 'user', content: [textPart(WRITE_CRAFT)] });
+            }
+            if (state.gate.open && !state.gate.purposeApplied) {
+                state.gate.purposeApplied = true;
+                const block = purposeBlock({ purpose: state.gate.purpose, guides: state.gate.guides });
+                if (block) input.push({ role: 'user', content: [textPart(block)] });
+            }
+            const turning = toolsForTurn(tools, state);
+            const writeTurn = Boolean(state.gate.open && state.gate.signaledTurn !== turn);
             const answerOfModel = await ask(run, {
                 input,
-                tools,
+                tools: turning,
                 system,
                 signal,
                 model: currentModel,
                 effort: frame?.effort ?? null,
                 summary: frame?.summary ?? null,
+                maxOutputTokens: writeTurn ? state.gate.budget : null,
                 onEvent: (event) => {
                     forward(run, event);
                     seen?.(event);
@@ -1126,7 +1518,7 @@ export function createServerAgent({
                     continue;
                 }
                 const callId = call.callId ?? call.id ?? null;
-                const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes, callId, seen);
+                const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes, callId, seen, state);
                 const id = callId;
                 input.push({
                     type: 'function_call',
@@ -1189,7 +1581,7 @@ export function createServerAgent({
      * @returns {Promise<{ text: string, turns: number, limitReached: boolean }>}
      * @ai.hint io
      */
-    const complete = async (run, frame, { input, tools, system, signal, maxTurns, changes = null }) => {
+    const complete = async (run, frame, { input, tools, system, signal, maxTurns, changes = null, state = null }) => {
         let text = '';
         // The model of the run: the frame of the client names it, and the house keeps
         // its own when the frame says nothing.
@@ -1234,14 +1626,37 @@ export function createServerAgent({
                 });
                 publish(run.id, { type: 'model.changed', model: current, previous });
             }
+            if (state) {
+                state.turn = turn;
+                state.gate.readyAtTurnStart = state.gate.open;
+                state.model = current;
+                state.effort = frame?.effort ?? null;
+            }
+            // **The craft and the guides of the write.** They arrive in the turn of the
+            // write, right after the gate — not in the prompt from the start.
+            if (state?.gate?.open && !state.gate.craftSent) {
+                state.gate.craftSent = true;
+                input.push({ role: 'user', content: [textPart(WRITE_CRAFT)] });
+            }
+            if (state?.gate?.open && !state.gate.purposeApplied) {
+                state.gate.purposeApplied = true;
+                const block = purposeBlock({ purpose: state.gate.purpose, guides: state.gate.guides });
+                if (block) input.push({ role: 'user', content: [textPart(block)] });
+            }
+            const turnTools = state ? toolsForTurn(tools, state) : tools;
+            // The write turn gets the budget that the estimate of the gate earned; the
+            // read turns before the gate get no special cap.
+            const writeTurn = Boolean(state?.gate?.open && state.gate.signaledTurn !== turn);
+            const maxOutputTokens = writeTurn ? state.gate.budget : null;
             const answer = await ask(run, {
                 input,
-                tools,
+                tools: turnTools,
                 system,
                 signal,
                 model: current,
                 effort: frame?.effort ?? null,
                 summary: frame?.summary ?? null,
+                maxOutputTokens,
             });
             if (answer.text) text = answer.text;
             const calls = Array.isArray(answer.toolCalls) ? answer.toolCalls : [];
@@ -1274,7 +1689,7 @@ export function createServerAgent({
                     continue;
                 }
                 const callId = call.callId ?? call.id ?? null;
-                const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes, callId);
+                const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes, callId, null, state);
                 const id = callId;
                 input.push({
                     type: 'function_call',
@@ -1314,7 +1729,7 @@ export function createServerAgent({
      * @returns {Promise<void>}
      * @ai.hint io
      */
-    const chat = async (run, frame, { tools, system, signal, maxTurns, changes = null }) => {
+    const chat = async (run, frame, { tools, system, signal, maxTurns, changes = null, state = null }) => {
         const input = [];
         for (;;) {
             const line = await hub.waitInput(run.id, signal);
@@ -1323,7 +1738,7 @@ export function createServerAgent({
             if (!trimmed) continue;
             if (/^\/(?:exit|quit|stop)$/i.test(trimmed)) return;
             input.push({ role: 'user', content: [textPart(trimmed)] });
-            const answer = await complete(run, frame, { input, tools, system, signal, maxTurns, changes });
+            const answer = await complete(run, frame, { input, tools, system, signal, maxTurns, changes, state });
             if (answer.text) input.push({ role: 'assistant', content: [textPart(answer.text)] });
         }
     };
@@ -1389,6 +1804,7 @@ export function createServerAgent({
         const proxy = await mcpProxy();
         const mcpTools = Array.isArray(proxy?.tools) ? proxy.tools : [];
         const tools = modelToolCatalog(own, [...clientTools, ...mcpTools]);
+        const state = createRunState(tools);
         const ownNames = own;
         const baseSystem = instructions ?? (
             command === 'run' ? RUN_INSTRUCTIONS : command === 'chat' ? CHAT_INSTRUCTIONS : AGENT_INSTRUCTIONS
@@ -1410,7 +1826,9 @@ export function createServerAgent({
         // The external servers of MCP: the model is told what their tools are, and only when
         // they are really there — a note about a tool that is not published is a lie.
         const mcpNote = mcpNoteOf(mcpTools);
-        const system = [baseSystem, skillCatalogue, memory, handOver, mcpNote].filter(Boolean).join('\n\n');
+        const gateNote = state.gate.gated ? WRITE_GATE_NOTE : '';
+        const system = [baseSystem, gateNote, skillCatalogue, memory, handOver, mcpNote].filter(Boolean).join('\n\n');
+        let webNote = '';
         const maxTurns = Number.isSafeInteger(frame?.maxTurns) && frame.maxTurns > 0
             ? frame.maxTurns
             : (config?.limits?.maxTurns ?? 24);
@@ -1431,7 +1849,7 @@ export function createServerAgent({
                 return;
             }
             if (command === 'chat') {
-                await chat(run, frame, { tools, system, signal, maxTurns, changes });
+                await chat(run, frame, { tools, system, signal, maxTurns, changes, state });
             } else {
                 const prompt = typeof frame?.prompt === 'string' ? frame.prompt : '';
                 // **The attachments of the client.** The editor attaches files to the run:
@@ -1462,8 +1880,21 @@ export function createServerAgent({
                 // A continuation carries the conversation, and the conversation already
                 // carries the card — so the card is collected once for the work.
                 if (!Array.isArray(carried) || !carried.length) {
-                    const contextText = await runContext(rootOf(run, frame), prompt, config);
-                    if (contextText) { content.push(textPart(`Context:\n${contextText}`)); }
+                    const contextInfo = await runContext(rootOf(run, frame), prompt, config);
+                    if (contextInfo.text) { content.push(textPart(`Context:\n${contextInfo.text}`)); }
+                    webNote = webWorkNote({
+                        tools: [...ownNames, ...tools.map((tool) => String(tool?.name ?? '')).filter(Boolean)],
+                        card: contextInfo.card,
+                        task: prompt,
+                    });
+                } else {
+                    // A continuation already carries the card of the project: the task of the
+                    // run is the first line of the conversation, and the web note was there too.
+                    webNote = webWorkNote({
+                        tools: [...ownNames, ...tools.map((tool) => String(tool?.name ?? '')).filter(Boolean)],
+                        card: null,
+                        task: prompt,
+                    });
                 }
                 const input = Array.isArray(carried) && carried.length
                     ? [...carried, { role: 'user', content }]
@@ -1473,6 +1904,7 @@ export function createServerAgent({
                             : []),
                         { role: 'user', content },
                     ];
+                const runSystem = [system, webNote].filter(Boolean).join('\n\n');
                 // The run may be **resumed**: the connection of the editor dropped
                 // while the work was going on, and the run waited for it. The loop
                 // continues from the point where it stopped — with the conversation
@@ -1481,10 +1913,11 @@ export function createServerAgent({
                     await complete(run, frame, {
                         input,
                         tools,
-                        system,
+                        system: runSystem,
                         signal: signalOf(),
                         maxTurns,
                         changes,
+                        state,
                     });
                 };
                 run.resume = async () => {

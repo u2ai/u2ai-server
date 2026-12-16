@@ -173,6 +173,8 @@ export const defaults = {
     allowWrite: true,
     /** Let the tools run commands; when false the terminal is off. */
     allowTerminal: true,
+    /** The web rules, the modern-web guides and the deterministic web check/setup. */
+    web: true,
   },
 
   // --- browser ---------------------------------------------------------------

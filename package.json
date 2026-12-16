@@ -36,6 +36,7 @@
   "files": [
     "bin",
     "src",
+    "skills",
     "index.js",
     "README.md"
   ],

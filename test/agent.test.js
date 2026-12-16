@@ -368,6 +368,7 @@ test('the run signs the house of the project: the state and the contract', async
         answers: [{ output: 'written', summary: 'wrote 1 file', changes: [{ op: 'create', path: 'notes.md' }] }],
     });
     const client = fakeClient([
+        rawWithCalls('', [{ name: 'write_ready', arguments: {} }]),
         rawWithCalls('', [{ name: 'write_file', arguments: { path: 'notes.md' } }]),
         answerOf('the file is written'),
     ]);

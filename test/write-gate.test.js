@@ -1,0 +1,477 @@
+/**
+ * @file test/write-gate.test.js
+ * @module test/write-gate
+ * @purpose The phased write flow: the write gate (`write_ready` / `ready_write`), the back
+ *          request (the narrow model call that writes a file, whole or as a patch), the
+ *          state of the file after the write, and the cache of the reads of a run.
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { createServerAgent } from '../src/server/agent.js';
+import {
+    BACK_REQUEST_LIMIT,
+    WRITE_READY_NAME,
+    WRITE_READY_NAMES,
+    WRITE_READY_SPEC,
+    backRequestAnswer,
+    backRequestInput,
+    backRequestInstructions,
+    backRequestOf,
+    contentOf,
+    existingText,
+    howOf,
+    regionOf,
+    runBackRequest,
+} from '../src/agent/back-request.js';
+
+/** A response of the model in the shape of the Responses API. */
+function answerOf(text) {
+    return {
+        id: 'resp_1',
+        status: 'completed',
+        model: 'test-model',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
+        output_text: text,
+        usage: { input_tokens: 12, output_tokens: 4, total_tokens: 16 },
+    };
+}
+
+/** A response of the model that asks for tools. */
+function withCalls(text, calls) {
+    const output = [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }];
+    for (const [index, call] of calls.entries()) {
+        output.push({
+            type: 'function_call',
+            id: `fc_${index}`,
+            call_id: `call_${index}`,
+            name: call.name,
+            arguments: JSON.stringify(call.arguments ?? {}),
+        });
+    }
+    return { ...answerOf(''), output, output_text: text };
+}
+
+/** A client that answers by a list and remembers the requests. */
+function fakeClient(answers) {
+    const calls = [];
+    let index = 0;
+    return {
+        calls,
+        responses: {
+            async create(params) {
+                // The input array is mutated by the agent as the conversation grows: the
+                // test keeps a snapshot of the request as it was at the moment of the call.
+                calls.push({ ...params, input: JSON.parse(JSON.stringify(params.input ?? null)) });
+                const item = answers[Math.min(index, answers.length - 1)];
+                index += 1;
+                return typeof item === 'function' ? await item(params) : item;
+            },
+        },
+    };
+}
+
+/** A hub whose tools work on the real directory: local fs tools are run for real by the agent. */
+function realHub() {
+    return {
+        publish() {},
+        async runTool(runId, name, args) {
+            const { executeToolRequest } = await import('../src/tools/tools.js');
+            return await executeToolRequest(name, args, { root: ROOT, approve: 'all' });
+        },
+        finish() {},
+        async waitInput() { return null; },
+    };
+}
+
+const ROOT = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-write-gate-'));
+
+test.after(async () => {
+    await rm(ROOT, { recursive: true, force: true });
+});
+
+test('the gate is known under both names and has no required fields', () => {
+    assert.equal(WRITE_READY_NAME, 'write_ready');
+    assert.deepEqual([...WRITE_READY_NAMES], ['write_ready', 'ready_write']);
+    assert.equal(WRITE_READY_SPEC.name, 'write_ready');
+    assert.deepEqual(WRITE_READY_SPEC.parameters.required, []);
+    for (const field of ['outputTokens', 'purpose', 'path', 'prompt', 'how', 'from', 'to']) {
+        assert.ok(field in WRITE_READY_SPEC.parameters.properties, field);
+    }
+});
+
+test('a back request is wanted only with both a path and a prompt', () => {
+    const full = backRequestOf({ path: 'src/a.js', prompt: 'the button', purpose: 'menu', outputTokens: 400, from: 3, to: 5 });
+    assert.equal(full.wanted, true);
+    assert.equal(full.path, 'src/a.js');
+    assert.equal(full.estimate, 400);
+    assert.equal(full.from, 3);
+    assert.equal(full.to, 5);
+    assert.equal(backRequestOf({ path: 'a.js' }).wanted, false);
+    assert.equal(backRequestOf({ prompt: 'do it' }).wanted, false);
+    assert.equal(backRequestOf({ path: 'a.js', prompt: 'x', outputTokens: -1, from: 5, to: 2 }).estimate, null);
+    assert.equal(backRequestOf({ path: 'a.js', prompt: 'x', from: 5, to: 2 }).to, 0);
+});
+
+test('howOf reads the patch aliases and defaults to whole', () => {
+    assert.equal(howOf('patch').mode, 'patch');
+    assert.equal(howOf('правка файла').mode, 'patch');
+    assert.equal(howOf('').mode, 'whole');
+    assert.equal(howOf('whole').mode, 'whole');
+});
+
+test('contentOf reads JSON, fenced text and plain text', () => {
+    assert.equal(contentOf({ text: '{"content":"const a = 1;"}' }), 'const a = 1;');
+    assert.equal(contentOf({ text: '```js\nconst b = 2;\n```' }), 'const b = 2;');
+    assert.equal(contentOf({ text: 'plain text\n' }), 'plain text\n');
+    assert.equal(contentOf({ text: '   ' }), '');
+});
+
+test('regionOf takes the asked range with context, the whole file when it fits, or its head', () => {
+    const text = Array.from({ length: 100 }, (_, index) => `line ${index + 1}`).join('\n');
+    const range = regionOf(text, { from: 50, to: 52 });
+    assert.equal(range.from, 38);
+    assert.equal(range.to, 64);
+    assert.equal(range.lines[0], 'line 38');
+    assert.equal(range.whole, false);
+    assert.equal(range.cut, false);
+    const whole = regionOf('a\nb', {});
+    assert.equal(whole.whole, true);
+    const cut = regionOf(Array.from({ length: 2000 }, () => 'x'.repeat(80)).join('\n'), { budget: 1024 });
+    assert.equal(cut.cut, true);
+    assert.ok(cut.lines.length < 2000);
+});
+
+test('the instructions and the input of a patch differ from a whole file', () => {
+    const whole = backRequestInstructions({ path: 'a.js', kind: 'js', mode: 'whole' });
+    assert.match(whole, /whole text/);
+    const patch = backRequestInstructions({ path: 'a.js', kind: 'js', mode: 'patch', from: 10, to: 12 });
+    assert.match(patch, /@@ 12-18 @@|@@ 12-18 @@/);
+    assert.match(patch, /lines to change are 10-12/);
+    const input = backRequestInput({ path: 'a.js', prompt: 'add a guard', current: 'one\ntwo\nthree', mode: 'patch' });
+    assert.match(input, /1\| one/);
+    assert.match(input, /add a guard/);
+});
+
+test('a back request writes a new file whole, and answers with the new state', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-back-whole-'));
+    try {
+        const client = fakeClient([answerOf('const answer = 42;\n')]);
+        const writes = [];
+        const result = await runBackRequest({
+            client,
+            path: 'src/a.js',
+            prompt: 'a module with the answer',
+            purpose: 'logic',
+            root: dir,
+            write: async (rel, content) => {
+                writes.push({ rel, content });
+                return `wrote ${rel}`;
+            },
+        });
+        assert.equal(result.ok, true);
+        assert.equal(result.mode, 'whole');
+        assert.equal(result.content, 'const answer = 42;\n');
+        assert.equal(result.bytes, Buffer.byteLength('const answer = 42;\n'));
+        assert.equal(writes.length, 1);
+        assert.equal(writes[0].rel, 'src/a.js');
+        assert.match(result.state, /The file as it is now/);
+        assert.match(result.state, /1\| const answer = 42;/);
+        const answer = backRequestAnswer(result);
+        assert.match(answer, /Write-ready\. The file src\/a\.js is written/);
+        assert.match(answer, /The file as it is now/);
+        // The narrow request has no tools and a ceiling of the answer.
+        assert.equal(client.calls[0].tools, null);
+        assert.equal(client.calls[0].stream, false);
+        assert.ok(client.calls[0].maxOutputTokens > 0);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('a back request of an existing file patches the lines and keeps the rest', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-back-patch-'));
+    try {
+        await mkdir(path.join(dir, 'src'), { recursive: true });
+        await writeFile(path.join(dir, 'src', 'a.js'), 'const one = 1;\nconst two = 2;\nconst three = 3;\n', 'utf8');
+        const client = fakeClient([answerOf('@@ 2-2 @@\nconst two = 22;')]);
+        const writes = [];
+        const result = await runBackRequest({
+            client,
+            path: 'src/a.js',
+            prompt: 'make two 22',
+            how: 'patch',
+            from: 2,
+            to: 2,
+            root: dir,
+            write: async (rel, content) => {
+                writes.push({ rel, content });
+                return `wrote ${rel}`;
+            },
+        });
+        assert.equal(result.ok, true);
+        assert.equal(result.mode, 'patch');
+        assert.deepEqual(result.edits, [{ startLine: 2, endLine: 2, text: 'const two = 22;' }]);
+        assert.equal(result.content, 'const one = 1;\nconst two = 22;\nconst three = 3;\n');
+        assert.equal(writes[0].content, result.content);
+        assert.match(result.state, /2\| const two = 22;/);
+        // The file exists: even `whole` becomes a patch of the region.
+        const auto = fakeClient([answerOf('@@ 3-3 @@\nconst three = 33;')]);
+        const second = await runBackRequest({
+            client: auto,
+            path: 'src/a.js',
+            prompt: 'make three 33',
+            root: dir,
+            write: async () => 'ok',
+        });
+        assert.equal(second.mode, 'patch');
+        // The first writer did not touch the disk: the file still has two = 2.
+        assert.equal(second.content, 'const one = 1;\nconst two = 2;\nconst three = 33;\n');
+        // The input of the narrow request carried the numbered lines of the file.
+        const input = auto.calls[0].input[0].content[0].text;
+        assert.match(input, /1\| const one = 1;/);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('a back request that cannot write keeps the old file and answers why', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-back-fail-'));
+    try {
+        await writeFile(path.join(dir, 'a.txt'), 'old text\n', 'utf8');
+        const client = fakeClient([answerOf('new text\n')]);
+        const result = await runBackRequest({
+            client,
+            path: 'a.txt',
+            prompt: 'rewrite it',
+            root: dir,
+            write: async () => { throw new Error('the disk is read-only'); },
+        });
+        assert.equal(result.ok, false);
+        assert.equal(result.error, 'the disk is read-only');
+        assert.match(result.state, /The file as it is \(unchanged\)/);
+        assert.match(result.state, /1\| old text/);
+        const answer = backRequestAnswer(result);
+        assert.match(answer, /was not written: the disk is read-only/);
+        assert.match(answer, /unchanged/);
+        assert.equal(await readFile(path.join(dir, 'a.txt'), 'utf8'), 'old text\n');
+        // A model that says nothing is a failure with the old state too.
+        const silent = await runBackRequest({
+            client: fakeClient([answerOf('   ')]),
+            path: 'a.txt',
+            prompt: 'rewrite it',
+            root: dir,
+            write: async () => 'ok',
+        });
+        assert.equal(silent.ok, false);
+        assert.match(silent.error, /no text of the file/);
+        assert.match(silent.state, /1\| old text/);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('the existing text of a file is read whole and is empty for a missing file', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-existing-'));
+    try {
+        await writeFile(path.join(dir, 'a.txt'), 'hello\n', 'utf8');
+        assert.equal(await existingText(dir, 'a.txt'), 'hello\n');
+        assert.equal(await existingText(dir, 'missing.txt'), '');
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('the gate holds the writing tools until write_ready, then opens them for the next turn', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-gate-turn-'));
+    try {
+        const client = fakeClient([
+            // The inspection turn: only reads and the gate are offered.
+            withCalls('', [{ name: 'read_file', arguments: { path: 'a.txt' } }]),
+            // The model calls a write before the gate: it is not run.
+            withCalls('', [{ name: 'write_file', arguments: { path: 'a.txt', content: 'no' } }]),
+            // The gate opens alone.
+            withCalls('', [{ name: 'write_ready', arguments: { purpose: 'logic', outputTokens: 500 } }]),
+            // The write turn: the tools are open, one turn after the gate.
+            withCalls('', [{ name: 'write_file', arguments: { path: 'a.txt', content: 'yes' } }]),
+            answerOf('done'),
+        ]);
+        const events = [];
+        const hub = realHub();
+        const publish = hub.publish;
+        hub.publish = (runId, event) => { events.push(event); publish?.(runId, event); };
+        // The hub runs the real fs tools on the test directory.
+        hub.runTool = async (runId, name, args) => {
+            const { executeToolRequest } = await import('../src/tools/tools.js');
+            return await executeToolRequest(name, args, { root: dir, approve: 'all' });
+        };
+        await writeFile(path.join(dir, 'a.txt'), 'hello\n', 'utf8');
+        const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: dir });
+        await agent.start(
+            { id: 'run-gate', cwd: dir, controller: new AbortController() },
+            { type: 'start', command: 'run', prompt: 'change the file', cwd: dir },
+        );
+        const namesOf = (call) => (call.tools ?? []).map((tool) => tool.name);
+        // Turn 1: no writing tools, the gate is there.
+        assert.ok(namesOf(client.calls[0]).includes('write_ready'));
+        assert.ok(!namesOf(client.calls[0]).includes('write_file'));
+        assert.ok(!namesOf(client.calls[0]).includes('run_command'));
+        // Turn 2: still closed — the write call is refused with the gate message.
+        assert.ok(!namesOf(client.calls[1]).includes('write_file'));
+        const refused = client.calls[2].input.filter((item) => item.type === 'function_call_output').at(-1);
+        assert.match(refused.output, /write gate is closed/);
+        // Turn 3: still the closed catalog, the gate is handled by the agent itself.
+        assert.ok(!namesOf(client.calls[2]).includes('write_file'));
+        const gateOut = client.calls[3].input.filter((item) => item.type === 'function_call_output').at(-1);
+        assert.match(gateOut.output, /Write-ready\. The writing tools are open/);
+        // Turn 4: the tools are open; the craft and the purpose arrived with this turn.
+        assert.ok(namesOf(client.calls[4]).includes('write_file'));
+        // The gate stays in the catalog: the back requests use it after the gate opens.
+        assert.ok(namesOf(client.calls[4]).includes('write_ready'));
+        assert.ok(client.calls[4].input.some((item) => item.role === 'user' && JSON.stringify(item.content).includes('## How to write')));
+        assert.ok(client.calls[4].input.some((item) => item.role === 'user' && JSON.stringify(item.content).includes('logic')));
+        // The write turn has a budget.
+        assert.ok(client.calls[4].maxOutputTokens > 0);
+        assert.equal(await readFile(path.join(dir, 'a.txt'), 'utf8'), 'yes');
+        // The gate event went to the bus.
+        const ready = events.filter((event) => event.type === 'write.ready');
+        assert.equal(ready.length, 1);
+        assert.equal(ready[0].purpose, 'logic');
+        assert.equal(ready[0].outputTokens, 500);
+        assert.ok(ready[0].maxOutputTokens > 0);
+        // The blocks were not sent before the gate.
+        for (const call of client.calls.slice(0, 3)) {
+            assert.ok(!call.input.some((item) => item.role === 'user' && JSON.stringify(item.content).includes('## How to write')));
+        }
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('write_ready with path and prompt makes a back request and reports its state', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-gate-back-'));
+    try {
+        const client = fakeClient([
+            withCalls('', [{
+                name: 'write_ready',
+                arguments: { path: 'src/hello.js', prompt: 'export a greeting', purpose: 'the greeting module', outputTokens: 200 },
+            }]),
+            answerOf('export const hello = "hello";\n'),
+            answerOf('done'),
+        ]);
+        const events = [];
+        const hub = realHub();
+        hub.publish = (runId, event) => { events.push(event); };
+        hub.runTool = async (runId, name, args) => {
+            const { executeToolRequest } = await import('../src/tools/tools.js');
+            return await executeToolRequest(name, args, { root: dir, approve: 'all' });
+        };
+        const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: dir });
+        await agent.start(
+            { id: 'run-back', cwd: dir, controller: new AbortController() },
+            { type: 'start', command: 'run', prompt: 'make the greeting', cwd: dir },
+        );
+        // The narrow request is the second call: no tools, the whole text of the file.
+        const narrow = client.calls[1];
+        assert.equal(narrow.tools, null);
+        assert.ok(narrow.maxOutputTokens > 0);
+        assert.match(narrow.instructions, /answer with its whole text/);
+        assert.equal(await readFile(path.join(dir, 'src', 'hello.js'), 'utf8'), 'export const hello = "hello";\n');
+        // The model got the answer with the new state of the file.
+        const gateOut = client.calls[2].input.find((item) => item.type === 'function_call_output' && item.call_id === 'fc_0');
+        assert.match(gateOut.output, /Write-ready\. The file src\/hello\.js is written/);
+        assert.match(gateOut.output, /1\| export const hello = "hello";/);
+        // The three events of the gate and the back request went to the bus.
+        assert.equal(events.filter((event) => event.type === 'write.ready').length, 1);
+        const request = events.find((event) => event.type === 'back.request');
+        assert.equal(request.path, 'src/hello.js');
+        assert.equal(request.prompt, 'export a greeting');
+        assert.ok(request.maxOutputTokens > 0);
+        const result = events.find((event) => event.type === 'back.result');
+        assert.equal(result.ok, true);
+        assert.equal(result.path, 'src/hello.js');
+        assert.ok(result.bytes > 0);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('write_ready with ready_write alias works and the back request limit is kept', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-gate-limit-'));
+    try {
+        const calls = [];
+        for (let index = 0; index < BACK_REQUEST_LIMIT + 1; index += 1) {
+            calls.push(withCalls('', [{ name: 'ready_write', arguments: { path: `f${index}.txt`, prompt: `write ${index}` } }]));
+        }
+        calls.push(answerOf('done'));
+        const client = fakeClient([
+            ...calls.flatMap((item) => [item, answerOf(`text ${Math.random()}`)]),
+        ]);
+        const hub = realHub();
+        hub.runTool = async (runId, name, args) => {
+            const { executeToolRequest } = await import('../src/tools/tools.js');
+            return await executeToolRequest(name, args, { root: dir, approve: 'all' });
+        };
+        const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: dir });
+        await agent.start(
+            { id: 'run-limit', cwd: dir, controller: new AbortController() },
+            { type: 'start', command: 'run', prompt: 'write files', cwd: dir, maxTurns: BACK_REQUEST_LIMIT + 4 },
+        );
+        const outputs = client.calls
+            .flatMap((call) => call.input)
+            .filter((item) => item.type === 'function_call_output')
+            .map((item) => String(item.output));
+        // Each back request writes one file; the answer of every call is in the history.
+        const unique = [...new Set(outputs)];
+        assert.equal(unique.filter((text) => /is written/.test(text)).length, BACK_REQUEST_LIMIT);
+        assert.ok(unique.some((text) => /requests per run are the limit/.test(text)));
+        // Only the first BACK_REQUEST_LIMIT files are on the disk.
+        for (let index = 0; index < BACK_REQUEST_LIMIT; index += 1) {
+            assert.match(await readFile(path.join(dir, `f${index}.txt`), 'utf8'), /^text /);
+        }
+        await assert.rejects(readFile(path.join(dir, `f${BACK_REQUEST_LIMIT}.txt`), 'utf8'));
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('a second read of an unchanged file is answered from the cache, and a write clears it', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-gate-read-'));
+    try {
+        await writeFile(path.join(dir, 'a.txt'), 'hello\n', 'utf8');
+        const client = fakeClient([
+            withCalls('', [{ name: 'read_file', arguments: { path: 'a.txt' } }]),
+            withCalls('', [{ name: 'read_file', arguments: { path: 'a.txt' } }]),
+            withCalls('', [{ name: 'write_ready', arguments: {} }]),
+            withCalls('', [{ name: 'write_file', arguments: { path: 'a.txt', content: 'bye\n' } }]),
+            withCalls('', [{ name: 'read_file', arguments: { path: 'a.txt' } }]),
+            answerOf('done'),
+        ]);
+        const hub = realHub();
+        hub.runTool = async (runId, name, args) => {
+            const { executeToolRequest } = await import('../src/tools/tools.js');
+            return await executeToolRequest(name, args, { root: dir, approve: 'all' });
+        };
+        const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: dir });
+        await agent.start(
+            { id: 'run-read', cwd: dir, controller: new AbortController() },
+            { type: 'start', command: 'run', prompt: 'read and write', cwd: dir },
+        );
+        const outputs = client.calls
+            .flatMap((call) => call.input)
+            .filter((item) => item.type === 'function_call_output')
+            .map((item) => String(item.output));
+        assert.ok(outputs.some((text) => /1\| hello/.test(text)));
+        const notes = outputs.filter((text) => /already read/.test(text));
+        assert.ok(notes.length >= 1, 'the second read is answered from the cache');
+        assert.doesNotMatch(notes[0], /1\| hello/);
+        // After the write the read returns the new text.
+        assert.ok(outputs.some((text) => /1\| bye/.test(text)));
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});

@@ -41,7 +41,8 @@ test('the Agent Skills of the project are discovered and read', async () => {
     );
 
     const skills = await discoverSkills(root, { env: { HOME: home } });
-    assert.deepEqual(skills.map((skill) => skill.name), ['oil-ui']);
+    const found = skills.find((skill) => skill.name === 'oil-ui');
+    assert.equal(found?.description, 'UI design workflow.');
     assert.match(buildSkillInstructions(skills), /read_skill/);
 
     const skill = await readSkill('oil-ui', root, { env: { HOME: home } });

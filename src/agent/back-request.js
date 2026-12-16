@@ -1,0 +1,645 @@
+/**
+ * @file src/agent/back-request.js
+ * @module agent/back-request
+ * @purpose The phased write flow of the agent: the write gate (`write_ready` / `ready_write`)
+ *          and the back request — the role names a file and what it must contain, the
+ *          server asks the model in a narrow request and writes the result to the disk.
+ *
+ *   Writing is the most expensive part of the work: the whole dialog, every read and every
+ *   tool output sit in the request of the write turn. The narrow request for one file costs
+ *   a fraction of that, and the text of the file never passes through the context of the
+ *   main agent — it goes from the model straight to the disk.
+ *
+ *   The gate is also the phase boundary: before the gate the model inspects the project
+ *   with the read tools; the gate opens the writing tools for the next turn and brings the
+ *   craft of the write and the guides of the purpose at the moment of writing.
+ *
+ *   The patch mode: when the file already exists the model answers with hunks
+ *   (`@@ 12-18 @@` and the new text of the lines), the server applies them to the file and
+ *   writes the result. The rest of the file is never sent and never rewritten.
+ *
+ * @depends node:fs/promises, openai/responses, fs/file-state, agent/access, agent/web,
+ *          agent/guidance
+ * @usedBy server/agent
+ * @exports WRITE_READY_NAME, WRITE_READY_NAMES, WRITE_READY_SPEC, BACK_REQUEST_LIMIT,
+ *          WRITE_CRAFT, backRequestOf, howOf, languageOf, contentOf, regionOf,
+ *          existingText, backRequestInstructions, backRequestInput, writeCraftText,
+ *          purposeGuides, purposeBlock, runBackRequest, backRequestAnswer
+ * @ai.tags agent, write, gate, back-request
+ * @ai.hint io
+ */
+
+import { readFile } from 'node:fs/promises';
+import { parseResponse, textPart } from '@u2ai/shared/openai-responses';
+import { applyHunks, hunksOf, fragmentOf, stateBlock } from '@u2ai/shared/fs-file-state';
+import { writeBudgetFor } from '@u2ai/shared/model';
+import { resolveInside } from './access.js';
+import { webRulesText } from './web.js';
+import { searchGuides, readGuide } from './guidance.js';
+
+/** The name of the write gate tool. */
+export const WRITE_READY_NAME = 'write_ready';
+
+/** The names the write gate answers to (the alias is the same gate). */
+export const WRITE_READY_NAMES = Object.freeze([WRITE_READY_NAME, 'ready_write']);
+
+/** How many back requests one run may make. */
+export const BACK_REQUEST_LIMIT = 3;
+
+/** How many characters of the existing file go into the narrow request. */
+const EXISTING_LIMIT = 32 * 1024;
+
+/** The ceiling of a piece of the file that goes to the model under a patch. */
+const REGION_LIMIT = 24 * 1024;
+
+/** How many lines around the changed place go into the piece. */
+const REGION_CONTEXT = 12;
+
+/** The largest guide text that goes into the narrow request. */
+const GUIDE_LIMIT = 4200;
+
+/**
+ * The specification of the write gate tool, as the model sees it.
+ * It is not in the catalog of the server: it exists only in a run whose write gate is
+ * armed, and it is handled by the agent itself.
+ * @type {Readonly<object>}
+ * @exports
+ */
+export const WRITE_READY_SPEC = Object.freeze({
+    type: 'function',
+    name: WRITE_READY_NAME,
+    description: 'WRITE GATE — not delegation. Call this exact tool name (alias `ready_write`) after the inspection to unlock your own file-writing and action tools on the next turn. It writes no files by itself and starts no other agent. '
+        + 'You may name `outputTokens`: how many output tokens the write is expected to take — it sizes the budget of the write. '
+        + 'You may name `purpose`: what this write is for, in your own words ("a dialog that pairs a device", "a card grid of the home screen") — the run brings the standards of that purpose with the write. '
+        + 'You may name `path` and `prompt` together: the run then asks the model for the whole text of that file in a narrow request without tools and writes it to the disk for you — the text never passes through your context. That is the cheapest way to write a file and it is what you should do by default. '
+        + 'Name `how: "patch"` with the optional `from` and `to` lines when the file already exists and only a part of it changes: the model answers with the changed lines only and the server applies them.',
+    parameters: {
+        type: 'object',
+        properties: {
+            outputTokens: {
+                type: 'integer',
+                description: 'The estimate of the size of the write, in output tokens. Leave it out if you do not know: the write then gets the whole budget.',
+            },
+            purpose: {
+                type: 'string',
+                description: 'What this write is for, in a few words: the purpose of the file, not its name. The run answers with the standards and the guides of this purpose.',
+            },
+            path: {
+                type: 'string',
+                description: 'The path of one file of the project, relative to the root. Name it together with `prompt` and the run writes that file for you.',
+            },
+            prompt: {
+                type: 'string',
+                description: 'What the file must contain, in your own words: the task of this file, the rules it must follow and what it has to do. The run asks the model for the text of the file and writes it on the disk under that path.',
+            },
+            how: {
+                type: 'string',
+                description: 'How the write will be done: `whole` for the whole file, `patch` for a piece of an existing file. The server picks the patch automatically when the file exists.',
+            },
+            from: {
+                type: 'integer',
+                description: 'The first line of the existing file that changes, when you know it. The server sends the model that place of the file, not the whole file.',
+            },
+            to: {
+                type: 'integer',
+                description: 'The last line of the existing file that changes, when you know it. Name it together with `from`.',
+            },
+        },
+        required: [],
+        additionalProperties: false,
+    },
+    category: 'write',
+    risk: 'low',
+});
+
+/** The rule of the write gate that goes into the instructions of a gated run. */
+export const WRITE_GATE_NOTE = [
+    '## The write gate',
+    'Before writing files or running commands, inspect the project with the read tools. When you are ready to act, call `write_ready` (alias `ready_write`) — alone or together with your reads; it opens the writing and command tools for your next turn.',
+    'The cheapest way to write a file is a back request: call `write_ready` with `path` and `prompt` (and `purpose`, `outputTokens`; `how: "patch"` with `from`/`to` when the file exists and only a part changes) — the server asks the model for the text of the file in a narrow request without tools, applies it and writes it to the disk, and answers with the new state of the file (or the unchanged file and the reason when it failed). The text of the file never passes through your context.',
+    'After the gate is open, write the remaining files in one turn (several calls together), then verify the result (build, checks, the page in the browser).',
+].join('\n');
+
+/** The short craft of the write that comes to the model when the gate opens. */
+export const WRITE_CRAFT = [
+    '## How to write',
+    '- **The files are yours to write.** Writing, patching and formatting the ordinary files of the project is the work you were given: do it, do not ask for permission.',
+    '- **The cheapest write is a back request.** Call `write_ready` (alias `ready_write`) with `path` and `prompt` — the server asks the model for the text of that file in a narrow request and writes it to the disk; the file text never passes through your context. Pass `purpose` (what the file is for) and `outputTokens` (an honest estimate of its size). When the file already exists and only a part changes, pass `how: "patch"` with `from`/`to` (or they are picked automatically) — the model answers with the changed lines only.',
+    '- **Write the remaining files in one turn.** Several `write_file` / `replace_in_file` calls in one turn are allowed and cheaper than one turn per file.',
+    '- **The file is finished.** No placeholder, no "the rest is left as an exercise", no empty function that only repeats its comment, no TODO. A file that cannot be finished is not written: say in the report what is missing.',
+    '- **Change only what has to change.** Never rewrite a whole file to change one line: use `replace_in_file`, or a back request with `how: "patch"` and the lines of the place.',
+    '- **Keep the style of the project:** its naming, its formatting, its module format, its comments. Read the existing files you change before you write.',
+    '- **Web files follow the web standard:** markup is semantic and accessible, styles use the tokens and the cascade layers of the project, scripts are modules of the browser. Run `web_check` after changing markup, styles or scripts.',
+    '- **Verify before you report done:** the build, the checks, the page in the browser. The files on the disk are the truth.',
+].join('\n');
+
+/**
+ * The fields of a back request that the write gate knows.
+ * @type {ReadonlyArray<string>}
+ */
+export const BACK_REQUEST_FIELDS = Object.freeze(['prompt', 'path', 'purpose', 'outputTokens', 'from', 'to']);
+
+/**
+ * What the model said at the write gate.
+ *
+ * The gate is the intent: the model says what it is going to write, and how. A back
+ * request is a request: "here is the file, here is what it must contain". Without both a
+ * path and a prompt there is no request, and the gate only opens.
+ *
+ * @param {object} [arguments_] the arguments of the call
+ * @returns {{ prompt: string, path: string, purpose: string, how: string, estimate: number|null,
+ *   from: number, to: number, wanted: boolean }}
+ * @exports
+ * @ai.hint pure
+ */
+export function backRequestOf(arguments_ = null) {
+    const args = arguments_ && typeof arguments_ === 'object' ? arguments_ : {};
+    const prompt = String(args?.prompt ?? '').trim();
+    const path = String(args?.path ?? '').trim();
+    const purpose = String(args?.purpose ?? '').trim();
+    const how = String(args?.how ?? '').trim();
+    const raw = Number(args?.outputTokens);
+    const estimate = Number.isFinite(raw) && raw > 0 ? raw : null;
+    const from = Number.isSafeInteger(Number(args?.from)) && Number(args.from) > 0 ? Number(args.from) : 0;
+    const to = Number.isSafeInteger(Number(args?.to)) && Number(args.to) >= from ? Number(args.to) : 0;
+    return { prompt, path, purpose, how, estimate, from, to, wanted: Boolean(prompt && path) };
+}
+
+/**
+ * How the write will be done: the mode and the text.
+ *
+ * @param {string} how what the model said
+ * @returns {{ mode: 'whole'|'patch', text: string }}
+ * @exports
+ * @ai.hint pure
+ */
+export function howOf(how = '') {
+    const said = String(how ?? '').trim();
+    if (/^(patch|правка|патч|кусок|часть)/i.test(said)) {
+        return { mode: 'patch', text: said };
+    }
+    return { mode: 'whole', text: said };
+}
+
+/**
+ * The language of a file by its extension.
+ * @param {string} rel the path of the file
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function languageOf(rel = '') {
+    const name = String(rel ?? '').trim().toLowerCase();
+    const ext = name.slice(name.lastIndexOf('.') + 1);
+    const known = {
+        html: 'html', htm: 'html', css: 'css', scss: 'scss', sass: 'sass', less: 'less',
+        js: 'js', mjs: 'js', cjs: 'js', jsx: 'jsx', ts: 'ts', tsx: 'tsx', json: 'json',
+        md: 'md', svg: 'svg', vue: 'vue', svelte: 'svelte', yaml: 'yaml', yml: 'yaml',
+        php: 'php', xml: 'xml', txt: 'txt',
+    };
+    return known[ext] ?? ext ?? '';
+}
+
+/**
+ * The text of the file from the answer of the model.
+ *
+ * The answer is not required to be JSON: the server decides what came. A JSON object
+ * with a `content`/`file`/`text`/`code` field gives that field; a fenced block gives its
+ * body; a plain text gives itself.
+ *
+ * @param {object} answer the parsed answer of the model
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function contentOf(answer = null) {
+    const raw = String(answer?.text ?? '');
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(trimmed);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                for (const key of ['content', 'file', 'text', 'code']) {
+                    const value = parsed[key];
+                    if (typeof value === 'string' && value.trim()) return value;
+                }
+            }
+        } catch {
+            // Not JSON: the answer goes as text.
+        }
+    }
+    const fence = /```[a-z0-9+#-]*\s*\n([\s\S]*?)```/i.exec(trimmed);
+    if (fence) return fence[1].replace(/\n+$/, '');
+    return raw;
+}
+
+/**
+ * The part of the file that the server sends to the model for a patch.
+ *
+ * @param {string} text the whole text of the file
+ * @param {{ from?: number, to?: number, budget?: number, around?: number }} [options]
+ * @returns {{ from: number, to: number, total: number, lines: string[], whole: boolean, cut: boolean }}
+ * @exports
+ * @ai.hint pure
+ */
+export function regionOf(text, { from = 0, to = 0, budget = REGION_LIMIT, around = REGION_CONTEXT } = {}) {
+    const all = String(text ?? '').split(/\r?\n/);
+    const total = all.length;
+    const limit = Math.max(512, Number(budget) || REGION_LIMIT);
+    const pad = Math.max(0, Number(around) || 0);
+    const askedFrom = Number.isSafeInteger(from) && from > 0 ? from : 0;
+    const askedTo = Number.isSafeInteger(to) && to >= askedFrom ? to : 0;
+    if (askedFrom > 0) {
+        const anchor = Math.min(askedFrom, total);
+        const first = Math.max(1, anchor - pad);
+        const last = Math.min(total, Math.max(anchor, askedTo) + pad);
+        return { from: first, to: last, total, lines: all.slice(first - 1, last), whole: false, cut: false };
+    }
+    const bytes = Buffer.byteLength(all.join('\n'), 'utf8');
+    if (bytes <= limit) {
+        return { from: 1, to: total, total, lines: all, whole: true, cut: false };
+    }
+    let kept = all;
+    let size = bytes;
+    while (size > limit && kept.length > 1) {
+        kept = kept.slice(0, Math.max(1, Math.floor(kept.length * (limit / size) * 0.9)));
+        size = Buffer.byteLength(kept.join('\n'), 'utf8');
+    }
+    return { from: 1, to: kept.length, total, lines: kept, whole: false, cut: true };
+}
+
+/**
+ * The current text of the file, when the file exists.
+ *
+ * @param {string} root the root of the project
+ * @param {string} path the path of the file
+ * @returns {Promise<string>} the text, or an empty string when the file does not exist
+ * @exports
+ * @ai.hint io
+ */
+export async function existingText(root, path = '') {
+    const rel = String(path ?? '').trim();
+    if (!rel) return '';
+    try {
+        const { abs } = await resolveInside(root, rel, { allowRoot: false });
+        const bytes = await readFile(abs);
+        const text = bytes.toString('utf8');
+        return text.length > EXISTING_LIMIT
+            ? `${text.slice(0, EXISTING_LIMIT)}\n\n(the file is longer than this: ${text.length} characters)`
+            : text;
+    } catch {
+        // The file is not there yet: a normal case, not a failure.
+        return '';
+    }
+}
+
+/**
+ * The instructions of the narrow request: write one file and answer with its text.
+ *
+ * @param {{ path?: string, kind?: string|null, craft?: string, guides?: string, mode?: string,
+ *           from?: number, to?: number }} request
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function backRequestInstructions({ path = '', kind = null, craft = '', guides = '', mode = 'whole', from = 0, to = 0 } = {}) {
+    const lines = [
+        'You write one file of a project and answer with its whole text.',
+        '',
+        '- The answer **is** the text of the file: no preamble, no explanation, no markdown',
+        '  fence around it, no note about what you did. The host writes the answer on the disk',
+        '  under the exact path it gave you.',
+    ];
+    if (mode === 'patch') {
+        lines.length = 0;
+        lines.push(
+            'You change part of one file of a project and answer with the changed part.',
+            '',
+            '- The answer is the **new text of the lines you replace** — nothing else:',
+            '  no preamble, no explanation, no markdown fence around it.',
+            '- Begin the answer with the range of the lines you replace: `@@ 12-18 @@`, and',
+            '  then the new text of those lines. Several ranges are allowed: one `@@` header',
+            '  per range, the ranges in the order of the file.',
+            '- The host applies the ranges to the file: the lines you did not name stay as',
+            '  they are. Do not answer with the whole file — only with the changed lines.',
+        );
+        if (from > 0) {
+            lines.push('', `- The lines to change are ${from}-${to || from}.`);
+        }
+    }
+    if (path) lines.push('', `- The file is \`${path}\`${kind ? ` (${kind})` : ''}.`);
+    if (craft) lines.push('', craft);
+    if (guides) lines.push('', guides);
+    return lines.join('\n');
+}
+
+/**
+ * The input of the narrow request: the file, what it must contain, and what is there.
+ *
+ * @param {{ path?: string, prompt?: string, current?: string, mode?: string,
+ *           from?: number, to?: number }} request
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function backRequestInput({ path = '', prompt = '', current = '', mode = 'whole', from = 0, to = 0 } = {}) {
+    const lines = ['## The file', `- path: ${path}`];
+    lines.push('', '## What the file must contain', prompt);
+    if (current) {
+        if (mode === 'patch') {
+            const region = regionOf(current, { from, to });
+            lines.push('', '## The file as it is now');
+            if (region.cut) {
+                lines.push('', `(the file is longer than this: it has ${region.total} lines, and only the first ${region.to} are shown)`);
+            }
+            lines.push('', 'The lines of the file, with their numbers:');
+            const width = String(region.to).length;
+            lines.push('');
+            lines.push(region.lines.map((line, index) => `${String(region.from + index).padStart(width)}| ${line}`).join('\n'));
+        } else {
+            lines.push('', '## The file as it is now');
+            lines.push('', 'Change only what has to change.');
+            lines.push('', current);
+        }
+    }
+    return lines.join('\n');
+}
+
+/**
+ * The craft of the write for a file: the rules of its kind.
+ *
+ * @param {{ path?: string }} [request]
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function writeCraftText({ path = '' } = {}) {
+    const ext = String(path ?? '').trim().toLowerCase().split('.').pop() ?? '';
+    const lines = [
+        '## How to write the file',
+        '- The file is complete and finished: no placeholder, no TODO, no empty handler that only repeats its comment.',
+        '- Keep the style of the project: its naming, formatting, module format and comments.',
+        '- The text is the file and nothing else: no markdown fence around the whole answer unless the file itself is markdown.',
+    ];
+    if (['html', 'htm', 'vue', 'svelte', 'jsx', 'tsx'].includes(ext)) {
+        lines.push(
+            '- Markup: semantic HTML5, one `<main>`, a heading tree without skipped levels, `alt` on every image, `<label for>` on every field, `aria-label` on controls without visible text, `:focus-visible` ring on every control.',
+            '- The class names, ids, data attributes and states are the contract shared with the styles and the scripts: use the names the project uses.',
+        );
+    } else if (['css', 'scss', 'sass', 'less'].includes(ext)) {
+        lines.push(
+            '- Styles: use the tokens of the project (`var(--token)`), never raw magic values when a token exists; keep the cascade layers, native nesting and logical properties; `:focus-visible`, `@media (prefers-reduced-motion: reduce)`, container queries where they fit.',
+            '- Write rules against the real classes, ids, data attributes and states of the markup: every class in the markup has a rule, every rule dresses a class that exists.',
+        );
+    } else if (['js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx'].includes(ext)) {
+        lines.push(
+            '- Code: browser modules, one responsibility per module, named exports, no Node.js APIs in a browser module (`node:fs`, `process`), no CommonJS `require`. Follow the project module format.',
+            '- The script toggles exactly the state attributes/classes the markup writes and the styles dress (`hidden`, `aria-expanded`, `data-state`); keyboard and Escape handling for disclosures; no duplicate listeners.',
+        );
+    } else if (ext === 'json') {
+        lines.push('- JSON: valid JSON, two-space indent, trailing newline, no comments.');
+    }
+    return lines.join('\n');
+}
+
+/** Map a file kind to the parts of the web standard. */
+function ruleKindsFor(purpose = '', path = '') {
+    const text = `${purpose} ${path}`.toLowerCase();
+    const ext = String(path ?? '').toLowerCase().split('.').pop() ?? '';
+    const kinds = new Set();
+    if (/dialog|modal|form|markup|html|dom|page|structure|landing|a11y|accessib/.test(text) || ['html', 'htm', 'vue', 'svelte'].includes(ext)) kinds.add('markup');
+    if (/style|css|scss|sass|less|theme|token|color|colour|typography|font|motion|animation|transition|layout|grid|flex|responsive|breakpoint/.test(text) || ['css', 'scss', 'sass', 'less'].includes(ext)) kinds.add('styles');
+    if (/script|code|logic|module|javascript|typescript|state|store|js\b|ts\b|jsx|tsx/.test(text) || ['js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx'].includes(ext)) kinds.add('code');
+    if (/setup|scaffold|project|vite|package|config|build/.test(text) || ['package.json'].includes(ext)) kinds.add('setup');
+    if (/consisten|wiring|check/.test(text)) kinds.add('consistency');
+    if (!kinds.size) kinds.add('consistency');
+    return [...kinds];
+}
+
+/**
+ * The guides of the purpose of the write: the parts of the web standard and the bundled
+ * modern-web guides that answer the purpose.
+ *
+ * @param {string} [purpose]
+ * @param {{ path?: string, limit?: number }} [options]
+ * @returns {Promise<string>} the guides, or an empty string when nothing fits
+ * @exports
+ * @ai.hint io
+ */
+export async function purposeGuides(purpose = '', { path = '', limit = 2 } = {}) {
+    const said = String(purpose ?? '').trim();
+    const blocks = [];
+    try {
+        const kinds = ruleKindsFor(said, path);
+        if (kinds.length) blocks.push(webRulesText(kinds));
+    } catch {
+        // The rules are a help; a failure to build them never breaks the write.
+    }
+    const query = `${said} ${path ? path.split(/[\\/]/).pop() ?? '' : ''}`.trim();
+    if (query) {
+        try {
+            const found = await searchGuides(query, { limit: Math.max(1, Math.min(3, Number(limit) || 2)) });
+            for (const item of found.slice(0, limit)) {
+                const guide = await readGuide(item.id, { category: item.category });
+                if (!guide?.text) continue;
+                const body = guide.text.trim();
+                blocks.push(`### ${guide.id} (${guide.category}) — ${guide.title}\n\n${body.length > GUIDE_LIMIT ? `${body.slice(0, GUIDE_LIMIT)}\n…` : body}`);
+            }
+        } catch {
+            // The guides are offline; a broken index is not a failed write.
+        }
+    }
+    return blocks.join('\n\n');
+}
+
+/**
+ * The block of the purpose for the main model: what the write is for and its guides.
+ *
+ * @param {{ purpose?: string, guides?: string }} [request]
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function purposeBlock({ purpose = '', guides = '' } = {}) {
+    const said = String(purpose ?? '').trim();
+    const text = String(guides ?? '').trim();
+    if (!said && !text) return '';
+    const lines = [];
+    if (said) lines.push(`## The purpose of this write\n${said}`);
+    if (text) {
+        lines.push('', '## The guides of this purpose', '', 'These are the standards that answer the purpose above. Follow them in this write.', '', text);
+    }
+    return lines.join('\n');
+}
+
+/**
+ * Run a back request: the model writes one file in a narrow request without tools, the
+ * server writes the answer to the disk through the given writer.
+ *
+ * @param {{ client?: object|null, config?: object|null, model?: string|null, effort?: string|null,
+ *           path?: string, prompt?: string, purpose?: string, how?: string, estimate?: number|null,
+ *           budget?: number|null, from?: number, to?: number, write?: Function|null, root?: string,
+ *           current?: string|null, signal?: AbortSignal|null, notify?: Function|null }} request
+ * @returns {Promise<{ ok: boolean, path: string, content: string, bytes: number, answer: string,
+ *   error: string|null, mode: string, edits: Array<{ startLine: number, endLine: number, text: string }>|null,
+ *   state: string }>}
+ * @exports
+ * @ai.hint io
+ */
+export async function runBackRequest({
+    client = null,
+    config = {},
+    model = null,
+    effort = null,
+    path = '',
+    prompt = '',
+    purpose = '',
+    how = '',
+    estimate = null,
+    budget = null,
+    from = 0,
+    to = 0,
+    write = null,
+    root = process.cwd(),
+    current: currentText = null,
+    signal = null,
+    notify = null,
+} = {}) {
+    const rel = String(path ?? '').trim();
+    const ask = String(prompt ?? '').trim();
+    const mode = howOf(how);
+    const failed = (error, content = '', previous = '', edits = null) => ({
+        ok: false,
+        path: rel,
+        content,
+        bytes: Buffer.byteLength(content, 'utf8'),
+        answer: '',
+        error,
+        mode: mode.mode,
+        edits,
+        state: previous
+            ? stateBlock({ path: rel, text: previous, title: 'The file as it is (unchanged)' })
+            : '',
+    });
+    if (!rel || !ask) {
+        return failed('The request names no file or no task.');
+    }
+    if (!client?.responses?.create) {
+        return failed('This run has no client for the model.');
+    }
+    const said = String(purpose ?? '').trim();
+    const guides = await purposeGuides(said, { path: rel });
+    const craft = writeCraftText({ path: rel });
+    const current = typeof currentText === 'string' ? currentText : await existingText(root, rel);
+    const patch = mode.mode === 'patch' || (mode.mode === 'whole' && Boolean(current));
+    const region = patch ? regionOf(current, { from, to }) : null;
+    const instructions = backRequestInstructions({
+        path: rel,
+        kind: languageOf(rel),
+        craft,
+        mode: patch ? 'patch' : 'whole',
+        from,
+        to,
+        guides: guides ? `## The standards of this purpose\n\n${guides}` : '',
+    });
+    const input = backRequestInput({
+        path: rel,
+        prompt: ask,
+        current,
+        mode: patch ? 'patch' : 'whole',
+        from,
+        to,
+    });
+    let raw;
+    try {
+        raw = await client.responses.create({
+            model: model ?? null,
+            instructions,
+            input: [{ role: 'user', content: [textPart(input)] }],
+            tools: null,
+            schema: null,
+            effort,
+            summary: null,
+            maxOutputTokens: Number.isSafeInteger(budget) && budget > 0
+                ? budget
+                : writeBudgetFor(model, config, null, estimate),
+            verbosity: null,
+            stream: false,
+            signal,
+            onEvent: notify ?? null,
+        });
+    } catch (error) {
+        const message = String(error?.message ?? error ?? 'The host did not answer.');
+        return failed(message, '', current);
+    }
+    const parsed = parseResponse(raw);
+    const content = contentOf(parsed);
+    if (!content.trim()) {
+        const error = parsed.refusal ? `The model refused: ${parsed.refusal}` : 'The model answered with no text of the file.';
+        return failed(error, '', current);
+    }
+    const hunks = patch ? hunksOf(content, { from: region?.from ?? 1, to: region?.to ?? 1 }) : null;
+    const edits = hunks ? hunks.map((hunk) => ({ startLine: hunk.from, endLine: hunk.to, text: hunk.text })) : null;
+    const text = patch ? applyHunks(current, hunks) : content;
+    if (typeof write !== 'function') {
+        return failed('The run has no writer for the file.', text, current, edits);
+    }
+    let answer = '';
+    try {
+        answer = String(await write(rel, text, { mode: patch ? 'patch' : mode.mode, edits }) ?? '');
+    } catch (error) {
+        return failed(String(error?.message ?? error ?? 'The file could not be written.'), text, current, edits);
+    }
+    const state = stateBlock({
+        path: rel,
+        text,
+        ...(edits && edits.length
+            ? {
+                fragment: fragmentOf(text, {
+                    from: Math.max(1, Math.min(...edits.map((edit) => edit.startLine)) - 4),
+                    to: Math.max(...edits.map((edit) => edit.endLine)) + 4,
+                }),
+            }
+            : {}),
+        title: 'The file as it is now',
+    });
+    return {
+        ok: true,
+        path: rel,
+        content: text,
+        bytes: Buffer.byteLength(text, 'utf8'),
+        answer,
+        error: null,
+        mode: patch ? 'patch' : mode.mode,
+        edits,
+        state,
+    };
+}
+
+/**
+ * The answer of the write gate after a back request.
+ *
+ * @param {{ ok?: boolean, path?: string, bytes?: number, error?: string|null, edits?: Array<object>|null }} result
+ * @returns {string}
+ * @exports
+ * @ai.hint pure
+ */
+export function backRequestAnswer(result = {}) {
+    const state = typeof result?.state === 'string' && result.state.trim() ? `\n\n${result.state}` : '';
+    if (result?.ok) {
+        const edits = Array.isArray(result?.edits) ? result.edits : [];
+        if (edits.length) {
+            const ranges = edits.map((edit) => `${edit.startLine}-${edit.endLine}`).join(', ');
+            const changed = edits
+                .map((edit) => String(edit.text ?? '').split(/\r?\n/)[0] ?? '')
+                .filter(Boolean)
+                .slice(0, 3)
+                .join(' / ');
+            return `Write-ready. The file ${result.path} is changed (${result.bytes} bytes) — the lines ${ranges} are replaced${changed ? ` with: ${changed}` : ''}. It is on the disk.${state}`;
+        }
+        return `Write-ready. The file ${result.path} is written (${result.bytes} bytes) — it is on the disk.${state}`;
+    }
+    const reason = String(result?.error ?? 'the request failed');
+    return `Write-ready, but the file was not written: ${reason}. The file is unchanged; write it yourself with \`write_file\` if you can, or say what went wrong in the notes of the answer.${state}`;
+}

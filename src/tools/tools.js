@@ -64,6 +64,10 @@ import { callMemoryProgram, memoryArgs, isMemoryWriter } from './memory.js';
 import { picturePreview } from './preview.js';
 import { fetchUrl } from './fetch.js';
 import { searchSkillPacks, installSkillPack } from './skills-install.js';
+import { guidanceSearchText, guidanceRetrieveText, GUIDANCE_SOURCE } from '../agent/guidance.js';
+import { webRulesText, WEB_RULE_KINDS } from '../agent/web.js';
+import { checkWebProject, webCheckText } from '../agent/web-check.js';
+import { ensureScaffold, ensureStyleCompiler, installDependencies, setupReadiness, webSetupText, SCAFFOLD_VERSIONS, detectPackageManager as detectManagerOfProject } from '../agent/web-setup.js';
 import { createCodeModeRunner } from '@u2ai/shared/agent-code-mode';
 import { repairProgram } from '@u2ai/shared/code-repair';
 import { accessFacilities, accessFacilityDescriptions } from '@u2ai/shared/facility';
@@ -288,10 +292,89 @@ export const TOOL_SPECS = Object.freeze({
         risk: 'low',
         description: 'Read an installed Agent Skill by name. A skill is the knowledge of the house about a '
             + 'thing: a design workflow, a polish pass, a visual review, and also a framework or a stack '
-            + '(Svelte, Astro, a CMS). Read the one that fits the work before you start it.',
+            + '(Svelte, Astro, a CMS). Read the one that fits the work before you start it. The pack '
+            + '`modern-web-guidance` ships with the server.',
         parameters: schema({
             name: str('The name of the skill, for example `oil-ui`.'),
         }),
+    },
+    web_guidance: {
+        category: 'read',
+        group: 'web',
+        risk: 'low',
+        description: 'The guides of the modern web platform (the Chrome team pack, bundled offline). '
+            + 'The standard of the platform of today: dialogs, forms, tables, layout, container queries, '
+            + 'animations, scroll effects, accessibility, performance, colors, typography. Search with '
+            + '`query` (2-5 words, e.g. `light dismiss dialog`, `responsive data table`), then read the '
+            + 'chosen guides with `ids` (a JSON array of ids from the search). Empty query lists the '
+            + 'catalog. Use it BEFORE writing markup, CSS or client-side JS. `source: "cli"` calls the '
+            + 'upstream CLI through npx as a fallback.',
+        parameters: schema({
+            query: str('The words of the search, for example `light dismiss dialog`. Empty = the catalog of all guides.'),
+            ids: str('JSON array of the guide ids to read, for example ["dialog"]. When given, the guides are returned whole.'),
+            limit: nullableInt('How many guides the search returns. Default 8.'),
+            source: { type: 'string', enum: ['bundled', 'cli'], description: 'Where the guides come from: bundled (offline, default) or cli (npx fallback).' },
+        }, ['query', 'ids', 'limit', 'source']),
+    },
+    web_rules: {
+        category: 'read',
+        group: 'web',
+        risk: 'low',
+        description: 'The binding rules of the web work of this server: `setup` (project structure, '
+            + 'bundler, style compiler, the single wiring of the stylesheet), `markup` (semantic HTML, '
+            + 'accessibility, the page frame, class names as a contract), `styles` (tokens, cascade '
+            + 'layers, nesting, logical properties, container queries, motion, contrast, the files of '
+            + 'the styles), `code` (modules, the entry script, states of the interface, verification), '
+            + '`consistency` (the shared contract of names, states, tokens, wiring and assets). Call it '
+            + 'before you write or review web files; `kinds` lists the parts (default all).',
+        parameters: schema({
+            kinds: {
+                type: 'array',
+                items: { type: 'string', enum: [...WEB_RULE_KINDS, 'all'] },
+                description: 'The parts to return: setup, markup, styles, code, consistency or all. Empty = all.',
+            },
+        }, ['kinds']),
+    },
+    web_setup: {
+        category: 'write',
+        group: 'web',
+        risk: 'medium',
+        description: 'Prepare a web project deterministically: write the missing skeleton files '
+            + '(package.json, vite.config.js, index.html, the entry script importing the stylesheet, the '
+            + 'entry stylesheet, `.rules` notes), add the style compiler (`sass`/`less`) to the manifest, '
+            + 'install dependencies with the package manager of the project and check readiness. It never '
+            + 'overwrites an existing file. `install` runs the package manager (needs idempotent work); '
+            + 'the default checks readiness and writes the scaffold. Use it at the start of a web task '
+            + 'or when the environment is not ready.',
+        parameters: schema({
+            framework: { type: 'string', enum: ['vanilla', 'react', 'vue', 'svelte', 'astro', 'next'], description: 'The framework of the project. Default vanilla.' },
+            style: { type: 'string', enum: ['scss', 'sass', 'less', 'css'], description: 'The language of the styles. Default scss.' },
+            script: { type: 'string', enum: ['javascript', 'typescript'], description: 'The language of the scripts. Default javascript.' },
+            scaffold: bool('Write the missing skeleton files. The default is true.'),
+            install: bool('Run the package manager to install dependencies. The default is false.'),
+            kinds: {
+                type: 'array',
+                items: { type: 'string', enum: ['manifest', 'config', 'page', 'entry', 'style', 'rules', 'all'] },
+                description: 'Which skeleton files to consider when scaffolding. Empty = all.',
+            },
+        }, ['framework', 'style', 'script', 'scaffold', 'install', 'kinds']),
+    },
+    web_check: {
+        category: 'read',
+        group: 'web',
+        risk: 'low',
+        description: 'Deterministically check a web project for consistency between markup, styles and '
+            + 'scripts: classes used by the markup without a style rule (orphans), style rules nobody '
+            + 'uses, ids/anchors/aria-controls/script lookups that do not exist, duplicate ids, missing '
+            + 'Sass partials (`@use` targets that are not on disk), `var(--token)` with no definition, '
+            + 'wrong styles wiring (a bundled project whose page links .scss or whose entry script does '
+            + 'not import the stylesheet, or a plain project without a CSS link), and local assets the '
+            + 'page or the stylesheet points at that do not exist. Run it after changing web files.',
+        parameters: schema({
+            markup: { type: 'array', items: str('Path of an HTML file.'), description: 'Markup files; default all HTML files near the root.' },
+            styles: { type: 'array', items: str('Path of a stylesheet.'), description: 'Stylesheets; default all SCSS/Sass/Less/CSS of the project.' },
+            scripts: { type: 'array', items: str('Path of a script.'), description: 'Client scripts; default all JS/TS modules of the project.' },
+        }, ['markup', 'styles', 'scripts']),
     },
     skills_search: {
         category: 'read',
@@ -872,6 +955,10 @@ async function stateOf(root, file, title, options = {}) {
         case 'run_command': return `ran ${data?.command ?? 'the command'}`;
         case 'run_script': return `ran ${data?.path ?? 'the script'}`;
         case 'read_skill': return `read the skill ${args.name ?? ''}`.trim();
+        case 'web_guidance': return `web guidance: ${args.query ?? (args.ids ? 'retrieve' : 'catalog')}`.trim();
+        case 'web_rules': return `web rules: ${Array.isArray(args.kinds) && args.kinds.length ? args.kinds.join(', ') : 'all'}`;
+        case 'web_setup': return 'prepared the web project';
+        case 'web_check': return data?.ok ? 'web check passed' : `web check: ${data?.errors?.length ?? 0} error(s)`;
         case 'skills_search': return `searched GitHub for ${args.query ?? ''}`.trim();
         case 'skills_install': return `installed ${data?.installed?.length ?? 0} skill(s)`;
         case 'fetch_url': return `read ${data?.url ?? args.url ?? 'the page'}`;
@@ -1116,6 +1203,7 @@ const GROUP_FLAGS = Object.freeze({
     code_mode: 'code_mode',
     images: 'images',
     remote: 'remote',
+    web: 'web',
 });
 
 /**
@@ -1332,6 +1420,101 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             return {
                 text: `# ${skill.name}\n\n${head}${skill.body}`,
                 data: { name: skill.name, description: skill.description, path: skill.path },
+            };
+        },
+        web_guidance: async () => {
+            const ids = (() => {
+                if (Array.isArray(params.ids)) return params.ids.map((item) => String(item ?? '').trim()).filter(Boolean);
+                const text = String(params.ids ?? '').trim();
+                if (!text) return [];
+                if (text.startsWith('[')) {
+                    try {
+                        const parsed = JSON.parse(text);
+                        if (Array.isArray(parsed)) return parsed.map((item) => String(item ?? '').trim()).filter(Boolean);
+                    } catch { /* split by commas below */ }
+                }
+                return text.split(',').map((item) => item.trim()).filter(Boolean);
+            })();
+            const limit = Number.isSafeInteger(params.limit) && params.limit > 0 ? params.limit : 8;
+            const source = String(params.source ?? GUIDANCE_SOURCE.bundled).trim().toLowerCase() === GUIDANCE_SOURCE.cli
+                ? GUIDANCE_SOURCE.cli
+                : GUIDANCE_SOURCE.bundled;
+            if (ids.length) {
+                return {
+                    text: await guidanceRetrieveText(ids, { cwd: root, env: process.env, source }),
+                    data: { ids, source },
+                };
+            }
+            const query = String(params.query ?? '').trim();
+            return {
+                text: await guidanceSearchText(query, { limit, source }),
+                data: { query, limit, source },
+            };
+        },
+        web_rules: async () => {
+            const kinds = Array.isArray(params.kinds) && params.kinds.length ? params.kinds : null;
+            return { text: webRulesText(kinds), data: { kinds: kinds ?? ['all'] } };
+        },
+        web_setup: async () => {
+            const framework = String(params.framework ?? 'vanilla').trim().toLowerCase() || 'vanilla';
+            const styleLanguage = String(params.style ?? 'scss').trim().toLowerCase() || 'scss';
+            const scriptLanguage = String(params.script ?? 'javascript').trim().toLowerCase() || 'javascript';
+            const written = [];
+            const skipped = [];
+            if (params.scaffold !== false) {
+                const scaffold = await ensureScaffold({
+                    root,
+                    framework,
+                    styleLanguage,
+                    scriptLanguage,
+                    kinds: Array.isArray(params.kinds) && params.kinds.length ? params.kinds : null,
+                });
+                written.push(...scaffold.written);
+                skipped.push(...scaffold.skipped);
+            }
+            const compiler = await ensureStyleCompiler({ root, styleLanguage });
+            const added = compiler.added;
+            const manager = await detectManagerOfProject(root);
+            const install = params.install === true
+                ? await installDependencies({ root, manager, env: process.env })
+                : { ran: false, ok: true, manager, text: 'install was not requested (install=false)', reason: null };
+            const readiness = await setupReadiness(root);
+            const report = {
+                written,
+                skipped,
+                added,
+                install,
+                readiness,
+            };
+            const lines = [webSetupText(report)];
+            if (added) lines.push(`The manifest lists the pinned versions of the scaffold (vite ${SCAFFOLD_VERSIONS.vite}, sass ${SCAFFOLD_VERSIONS.sass}).`);
+            if (!install.ran && !readiness.ok) lines.push('', 'Next: install the dependencies with run_command (the package manager of the project), then run the build.');
+            return { text: lines.join('\n'), data: report };
+        },
+        web_check: async () => {
+            const report = await checkWebProject({
+                root,
+                markup: Array.isArray(params.markup) ? params.markup : [],
+                styles: Array.isArray(params.styles) ? params.styles : [],
+                scripts: Array.isArray(params.scripts) ? params.scripts : [],
+            });
+            return {
+                text: webCheckText(report),
+                data: {
+                    ok: report.ok,
+                    errors: report.errors,
+                    warnings: report.warnings,
+                    wiring: report.wiring,
+                    names: {
+                        markup: report.names.markup,
+                        styled: report.names.styled,
+                        script: report.names.script,
+                        orphans: report.names.orphans,
+                        unused: report.names.unused,
+                        scriptOrphans: report.names.scriptOrphans,
+                        ids: report.names.ids,
+                    },
+                },
             };
         },
         // The pictures are made by another package of the house: `ai-image` owns the models
