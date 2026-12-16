@@ -24,6 +24,14 @@ export const defaults = {
   project: null,
   /** Send `store: true` on API calls. */
   store: false,
+  /** The switch of the strict JSON schema of the gateway (RouterAI names it `structured_outputs`). */
+  structuredOutputs: true,
+  /** Return the reasoning text of the answer (RouterAI names it `include_reasoning`). */
+  includeReasoning: true,
+  /** How the model chooses tools when tools are given: auto | none | required | a named function. */
+  toolChoice: 'auto',
+  /** Let one turn call several tools at once (the parallel calls of the tools). */
+  parallelToolCalls: true,
   truncation: 'auto',
   verbosity: null,
   temperature: null,

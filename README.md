@@ -248,6 +248,13 @@ The order of the sources: the defaults, then `~/.ai-serve/config.json`, then the
 `write` or `all`. `tools.allowWrite: false` makes the service read-only,
 `tools.allowTerminal: false` turns the terminal off.
 
+The gateway switches of the model (`structuredOutputs`, `includeReasoning`, `toolChoice`,
+`parallelToolCalls`) are on by default: RouterAI names `structured_outputs` and
+`include_reasoning` among the parameters of the model, and the reasoning text reaches the
+panel and the log through `include_reasoning`. `toolChoice` and `parallelToolCalls` are sent
+only when a turn has tools. A host that refuses a field by name loses the field and the call
+is repeated once.
+
 The strings of the configuration understand the placeholders `{{env:NAME}}` and
 `{{file:path}}`.
 

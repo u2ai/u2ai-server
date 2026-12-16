@@ -594,26 +594,38 @@ export const TOOL_SPECS = Object.freeze({
         category: 'write',
         group: 'images',
         risk: 'medium',
-        description: 'Make or change a picture with the `ai-image` CLI of the house. The CLI is '
-            + '@u2ai/images and it owns the models of the pictures; this tool only calls it, and '
-            + 'the picture is written into the working directory — name the output file yourself '
-            + 'when the command writes one. The commands: generate (a picture from a prompt), edit '
-            + '(change an existing one, with optional references), vectorize (raster to SVG), svg '
-            + '(edit, polish, inspect or draw a vector document), decorate (a decorative layer: a '
-            + 'CSS rule or an SVG file), crop (a box, or its padding off), pad (extend the canvas), '
-            + 'fit (a picture into a frame), resize, enhance (enlarge with the model), trim (the '
-            + 'uniform edges off), split (a grid of tiles), alpha (a real alpha channel), background '
-            + '(cut the subject out of its background), compare (a sheet and a difference map), '
-            + 'filter (blur, sharpen, colours, grey), info (what a picture is), b64 (the bytes as '
-            + 'a data URL, so a model can see it), draw (a picture locally, without a model), and '
-            + 'process (the whole pipeline over a task). Use it when the task asks for a picture, an '
-            + 'icon, an illustration, or a visual change to one.',
+        description: 'Make, change, measure or vectorize a picture with the `ai-image` CLI of the house '
+            + '(@u2ai/images). The CLI owns the picture models; this tool calls it and writes into the '
+            + 'working directory — name the output file with `--out` so the result has a known path. '
+            + 'READ THE HELP FIRST: call this tool with command "help" and args ["<command>"] (for example '
+            + 'command "help", args ["background"]) — or `ai-image <command> --help` through run_command — '
+            + 'before the first use of a command; the flags of a command matter (`--subject`, `--out`, '
+            + '`--size`, `--format svg`, `--alpha-mode`, `--reference`). Commands: generate (a picture from '
+            + 'a prompt; `--format svg` draws a vector), edit (change an existing picture, `--reference` '
+            + 'adds extra references; `--background transparent` cuts the background out), vectorize '
+            + '(raster to SVG), svg (edit, polish, inspect or draw a vector document), decorate (a CSS rule '
+            + 'or an SVG file), background / alpha (remove the background of a picture or build a real '
+            + 'alpha channel: `--subject "<object>"` keeps one object, `--out <file.png>`), crop (a box, or '
+            + '`--trim` cuts its padding off), trim (uniform or transparent edges), pad (extend the canvas), '
+            + 'fit (a picture into a frame), resize (size), enhance (enlarge with the model, `--scale`), '
+            + 'split (a grid of tiles), compare (a sheet and a difference map), filter (local: blur, sharpen, '
+            + 'modulate, grayscale), info (format, frame, alpha, purpose), b64 (the bytes as a data URL so '
+            + 'you can see the picture; `--as bytes` for the type and the size), draw (a picture locally '
+            + 'from JSON, without a model), process (the whole agentic pipeline over a task), purpose (the '
+            + 'purpose map and the resolved models), assets (the shared asset library: add, list, search, '
+            + 'show, use `--mode path|url|base64|bytes`, tag, rm, restore, purge, tags, path), config '
+            + '(init, show, path). Use it when the task asks for a picture, an icon, an illustration, a '
+            + 'cut-out with transparency, a vector trace or a visual change to one; after making a picture, '
+            + 'look at it with `view_image`.',
         parameters: schema({
-            command: str('The command of `ai-image`: generate | edit | vectorize | svg | decorate | crop | pad '
-                + '| fit | resize | enhance | trim | split | alpha | background | compare | filter | info | b64 | draw | process.'),
+            command: str('The command of `ai-image`: help | generate | edit | vectorize | svg | decorate | '
+                + 'background | alpha | crop | trim | pad | fit | resize | enhance | split | compare | filter '
+                + '| info | b64 | draw | process | purpose | assets | config. Use "help" with args ["<command>"] '
+                + 'to read the flags of a command.'),
             args: {
                 type: 'array',
-                items: str('One argument of the command. A prompt with spaces is one argument, quotes and all.'),
+                items: str('One argument of the command. A prompt with spaces is one argument, quotes and all. '
+                    + 'Name `--out <file>` to choose where the result is written.'),
                 description: 'The arguments of the command, one string each.',
             },
         }, ['command']),
@@ -963,7 +975,7 @@ async function stateOf(root, file, title, options = {}) {
         case 'skills_install': return `installed ${data?.installed?.length ?? 0} skill(s)`;
         case 'fetch_url': return `read ${data?.url ?? args.url ?? 'the page'}`;
         case 'subagent': return `handed work to the sub-agent ${args.role ?? ''}`.trim();
-        case 'ai_image': return `made a picture with ${args.command ?? 'ai-image'}`;
+        case 'ai_image': return `${args.command === 'help' ? 'read the help of' : 'ran'} ai-image ${args.command ?? ''}`.trim();
         case 'ssh_hosts': return `listed ${data?.hosts?.length ?? 0} host(s)`;
         case 'ssh_run': return `ran ${data?.command ?? 'the command'} on ${data?.host ?? 'the host'}`;
         case 'ssh_read_file': return rel ? `read ${data?.host ?? 'the host'}:${rel}` : 'read the file of the host';
@@ -1522,10 +1534,13 @@ export async function executeTool(name, args = {}, { root, config = null, signal
         ai_image: async () => {
             const command = String(params.command ?? '').trim();
             const args = Array.isArray(params.args) ? params.args.map((item) => String(item)) : [];
+            // The help of a command is read without the machine answer: `--json` is not a
+            // flag of the help text, and `ai-image <command> --help` prints the text.
+            const help = command === 'help' || command === '--help' || args.includes('--help') || args.includes('-h');
             // The machine answer of the CLI: it names the pictures of the run, and the
             // model has to know where they lie — otherwise it asks for a picture it
             // cannot see.
-            const out = await runExternalCli('ai-image', [command, ...args, '--json'], {
+            const out = await runExternalCli('ai-image', help ? [command, ...args] : [command, ...args, '--json'], {
                 root,
                 cwd: root,
                 env: process.env,

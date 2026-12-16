@@ -290,6 +290,15 @@ export function validateConfig(config) {
   if (c.temperature !== null && !(Number.isFinite(c.temperature) && c.temperature >= 0 && c.temperature <= 2)) fail('temperature: 0..2');
   if (c.maxOutputTokens !== null && !(Number.isSafeInteger(c.maxOutputTokens) && c.maxOutputTokens >= 16)) fail('maxOutputTokens ≥ 16');
   if (typeof c.store !== 'boolean') fail('store: true | false');
+  if (typeof c.structuredOutputs !== 'boolean') fail('structuredOutputs: true | false');
+  if (typeof c.includeReasoning !== 'boolean') fail('includeReasoning: true | false');
+  if (c.toolChoice !== null && typeof c.toolChoice !== 'string' && !(typeof c.toolChoice === 'object' && c.toolChoice !== null && !Array.isArray(c.toolChoice))) {
+    fail('toolChoice: auto | none | required | { type: "function", name } | null');
+  }
+  if (c.toolChoice !== null && typeof c.toolChoice === 'string' && !['auto', 'none', 'required'].includes(c.toolChoice)) {
+    fail('toolChoice: auto | none | required | объект или null');
+  }
+  if (c.parallelToolCalls !== null && typeof c.parallelToolCalls !== 'boolean') fail('parallelToolCalls: true | false | null');
   if (!['auto', 'disabled'].includes(c.truncation)) fail('truncation: auto | disabled');
   if (!Number.isSafeInteger(c.retries) || c.retries < 0 || c.retries > 10) fail('retries: 0..10');
   if (!Number.isSafeInteger(c.timeoutMs) || c.timeoutMs < 5_000 || c.timeoutMs > 600_000) fail('timeoutMs: 5000..600000');

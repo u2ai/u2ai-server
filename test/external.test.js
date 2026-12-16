@@ -102,6 +102,37 @@ test('the tool of the pictures calls the CLI of the house', async () => {
     }
 });
 
+test('the help of the pictures is read without the machine flag', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-ext-'));
+    const script = path.join(root, 'fake.js');
+    await writeFile(script, [
+        'const args = process.argv.slice(2);',
+        'if (args.includes("--json")) { process.stderr.write("no flag"); process.exit(2); }',
+        'console.log("ai-image background — remove the background of a picture.");',
+        'console.log(args.join(" "));',
+    ].join('\n'), 'utf8');
+    const previous = process.env.AI_IMAGE_BIN;
+    process.env.AI_IMAGE_BIN = script;
+    try {
+        const out = await executeTool('ai_image', { command: 'help', args: ['background'] }, { root });
+        assert.match(out.text, /ai-image background/);
+        assert.match(out.text, /help background/);
+        assert.doesNotMatch(out.text, /--json/);
+        const direct = await executeTool('ai_image', { command: 'background', args: ['--help'] }, { root });
+        assert.doesNotMatch(direct.text, /--json/);
+    } finally {
+        if (previous === undefined) delete process.env.AI_IMAGE_BIN;
+        else process.env.AI_IMAGE_BIN = previous;
+    }
+});
+
+test('the tool of the pictures tells the model to read the help first', () => {
+    const text = TOOL_SPECS.ai_image.description;
+    assert.match(text, /command "help"/);
+    assert.match(text, /--out/);
+    assert.match(text, /background/);
+});
+
 test('a CLI that fails is an answer, not a crash of the run', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-ext-'));
     const script = path.join(root, 'fake.js');

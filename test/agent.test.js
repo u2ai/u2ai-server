@@ -197,6 +197,28 @@ test('the question of a client asks the model without the tools', async () => {
     assert.equal(client.calls[0].tools, null);
     assert.equal(client.calls[0].stream, true);
     assert.equal(client.calls[0].model, 'test-model');
+    // The gateway switches of the model: the reasoning text and the strict schema are on.
+    assert.equal(client.calls[0].includeReasoning, true);
+    assert.equal(client.calls[0].structuredOutputs, true);
+    // No tools — no tool choice.
+    assert.equal(client.calls[0].toolChoice, null);
+    assert.equal(client.calls[0].parallelToolCalls, null);
+});
+
+test('a run with tools asks the model for the tool choice and parallel calls', async () => {
+    const hub = fakeHub({ answers: [{ output: 'ok' }] });
+    const client = fakeClient([
+        rawWithCalls('', [{ name: 'read_file', arguments: { path: 'notes.md' } }]),
+        answerOf('done'),
+    ]);
+    const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const { run, frame } = runOf({ command: 'run', prompt: 'read the file' });
+    await agent.start(run, frame);
+
+    assert.equal(client.calls[0].toolChoice, 'auto');
+    assert.equal(client.calls[0].parallelToolCalls, true);
+    assert.equal(client.calls[0].includeReasoning, true);
+    assert.equal(client.calls[0].structuredOutputs, true);
 });
 
 test('the model of the frame wins over the model of the house', async () => {
@@ -291,9 +313,11 @@ test('the answer of a tool goes back to the model', async () => {
     const second = client.calls[1];
     const output = second.input.find((item) => item.type === 'function_call_output');
     assert.equal(output.output, 'the content of the file');
-    // The id вызова — это `item.id` вызова: он стабилен от начала до конца, а `call_id`
-    // приходит только в финальном item и другой.
-    assert.equal(output.call_id, 'fc_0');
+    // The `function_call_output` answers the id of the API (`call_…`), not the item id
+    // (`fc_…`): the gateway pairs the answer with the call by `call_id` only.
+    assert.equal(output.call_id, 'call_0');
+    const call = second.input.find((item) => item.type === 'function_call');
+    assert.equal(call.call_id, 'call_0');
 });
 
 test('a client may ask for no tools at all', async () => {

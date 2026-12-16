@@ -138,6 +138,17 @@ test('the redact hides the secrets', () => {
   assert.ok(!out.completion.tokens[0].includes('9876543210'));
 });
 
+test('the gateway switches of the model are on by default and validated', () => {
+  assert.equal(defaults.structuredOutputs, true);
+  assert.equal(defaults.includeReasoning, true);
+  assert.equal(defaults.toolChoice, 'auto');
+  assert.equal(defaults.parallelToolCalls, true);
+  assert.throws(() => validateConfig({ ...defaults, structuredOutputs: 'yes' }), /structuredOutputs/);
+  assert.throws(() => validateConfig({ ...defaults, includeReasoning: 1 }), /includeReasoning/);
+  assert.throws(() => validateConfig({ ...defaults, toolChoice: 'maybe' }), /toolChoice/);
+  assert.throws(() => validateConfig({ ...defaults, parallelToolCalls: 'yes' }), /parallelToolCalls/);
+});
+
 test('the starter config is a JSON object', () => {
   const parsed = JSON.parse(defaultConfigText());
   assert.equal(typeof parsed.model, 'string');

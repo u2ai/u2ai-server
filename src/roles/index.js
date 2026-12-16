@@ -289,14 +289,14 @@ export function createRoleAsk({
                         report = `The sub-agent failed: ${error?.message ?? String(error)}`;
                     }
                     calls.push({ name: call.name, arguments: call.arguments, ok: true, text: report });
-                    const subId = call.callId ?? call.id ?? null;
+                    const subId = call.apiCallId ?? call.callId ?? call.id ?? null;
                     input.push({ type: 'function_call', call_id: subId, name: call.name, arguments: call.raw ?? JSON.stringify(call.arguments ?? {}) });
                     input.push({ type: 'function_call_output', call_id: subId, output: String(report) });
                     continue;
                 }
                 const result = await callRoleTool(call.name, call.arguments, { root, config, signal, proxy });
                 calls.push({ name: call.name, arguments: call.arguments, ok: result.ok, text: result.text });
-                const id = call.callId ?? call.id ?? null;
+                const id = call.apiCallId ?? call.callId ?? call.id ?? null;
                 input.push({ type: 'function_call', call_id: id, name: call.name, arguments: call.raw ?? JSON.stringify(call.arguments ?? {}) });
                 // A data URL in the answer of the tool is cut out of the text: the payload
                 // goes into the request as what it is — a picture, a file, a text — and the
@@ -395,10 +395,16 @@ export async function runRole(role, {
         card: contextCard,
         task,
     });
+    // The pictures: the model has to know the CLI of the house and that its help is one
+    // call away — only when the tool is really published in this run.
+    const pictures = handOverTools.includes('ai_image')
+        ? 'The `ai_image` tool runs the `ai-image` CLI of the house: read the help of a command first (command `help`, args `["<command>"]`), name the output with `--out`, look at the result with `view_image`.'
+        : '';
     const instructions = [
         ROLE_PROMPTS[role],
         settings.instructions,
         webNote,
+        pictures,
         skillInstructions,
         mayHandOver ? roleSubagentNote(ROLE_SUBAGENT_NAMES) : '',
     ].filter(Boolean).join('\n\n');

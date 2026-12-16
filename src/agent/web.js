@@ -396,6 +396,9 @@ export function webWorkNote({ tools = [], card = null, task = '' } = {}) {
     if (has('screenshot')) {
         hints.push('- Look at the finished page with `screenshot` (and `view_image` if the task has a reference picture): a layout that compiles can still be broken.');
     }
+    if (has('ai_image')) {
+        hints.push('- Pictures and icons of the page go through `ai_image`: read the flags first (`ai_image` with command `help` and args `["background"]`, `["generate"]`, `["vectorize"]` …), name the output with `--out`, and look at the result with `view_image`. A cut-out with a transparent background is `background <file> --subject "<object>" --out <file.png>`; a vector trace is `vectorize <file> --out <file.svg>`.');
+    }
     const lines = ['# Web project', 'This task works on a web front end; the following rules are binding.', '', WEB_BRIEF];
     if (hints.length) lines.push('', '### Tools of the web work', ...hints);
     return lines.join('\n');

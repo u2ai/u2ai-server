@@ -233,6 +233,10 @@ async function runContext(root, task, config) {
 const RUN_INSTRUCTIONS = [
     'You are the agent of a code editor. Do the work the client asks for.',
     'Use the tools of the catalog: read before you write, and change one thing at a time.',
+    // The pictures of the house: the model tends to draw icons and illustrations by hand
+    // or to guess the flags of the CLI. The CLI is the tool of the house and its help is
+    // one call away.
+    'For pictures, icons and illustrations use the `ai_image` tool (the `ai-image` CLI of the house): read the help of the command first (`ai_image` with command `help` and args `["<command>"]`), write the result with `--out <file>`, and look at it with `view_image`. Do not draw raster pictures by hand.',
     // The memory first: the project was worked on before, and what was decided there is
     // not to be decided again.
     'Before you plan and before you decide, ask the memory of the project (`call_ai_memory` with `memory_query`): a decision that was already made is not yours to make again.',
@@ -1209,6 +1213,13 @@ export function createServerAgent({
                     // setting of the house. The panel may ask for a more detailed summary.
                     effort: effort ?? config?.reasoning?.effort ?? null,
                     summary: summary ?? config?.reasoning?.summary ?? null,
+                    toolChoice: tools.length ? (config?.toolChoice ?? 'auto') : null,
+                    parallelToolCalls: tools.length ? (config?.parallelToolCalls ?? true) : null,
+                    // The switches of the gateway (RouterAI): the reasoning text of the
+                    // answer and the strict JSON schema. The model of the agent works on
+                    // the host that lists both among the parameters of the model.
+                    structuredOutputs: config?.structuredOutputs ?? true,
+                    includeReasoning: config?.includeReasoning ?? true,
                     // The ceiling of the answer: the write turn gets the budget that the
                     // estimate of the write earned; a read turn gets the reduced cap.
                     maxOutputTokens: Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : null,
@@ -1507,7 +1518,10 @@ export function createServerAgent({
                     };
                     publish(run.id, done);
                     if (typeof seen === 'function') seen(done);
-                    const id = callId;
+                    // The call is echoed with the id the API gave it (`call_id`), because the
+                    // `function_call_output` must answer that id. The `callId` of the house is
+                    // the stable item id (`fc_…`) and is used for the events and the log.
+                    const id = call.apiCallId ?? call.callId ?? call.id ?? null;
                     input.push({
                         type: 'function_call',
                         call_id: id,
@@ -1519,7 +1533,7 @@ export function createServerAgent({
                 }
                 const callId = call.callId ?? call.id ?? null;
                 const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes, callId, seen, state);
-                const id = callId;
+                const id = call.apiCallId ?? callId;
                 input.push({
                     type: 'function_call',
                     call_id: id,
@@ -1678,7 +1692,7 @@ export function createServerAgent({
                 // goes back to the model as the output of the call.
                 if (call.name === 'subagent') {
                     const report = await subagentSpawner(run, frame, tools, system)(call.arguments ?? {});
-                    const id = call.callId ?? call.id ?? null;
+                    const id = call.apiCallId ?? call.callId ?? call.id ?? null;
                     input.push({
                         type: 'function_call',
                         call_id: id,
@@ -1690,7 +1704,7 @@ export function createServerAgent({
                 }
                 const callId = call.callId ?? call.id ?? null;
                 const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes, callId, null, state);
-                const id = callId;
+                const id = call.apiCallId ?? callId;
                 input.push({
                     type: 'function_call',
                     call_id: id,
@@ -1823,11 +1837,16 @@ export function createServerAgent({
         // told about it only when the tool is there — a note about a tool that is not
         // published is a lie.
         const memory = ownNames.includes('call_ai_memory') ? memoryNote() : '';
+        // The pictures of the house: the model must know the CLI is there and that its
+        // help is one call away — without the note the model guesses the flags and fails.
+        const pictures = ownNames.includes('ai_image')
+            ? 'The `ai_image` tool runs the `ai-image` CLI of the house. Read the help of a command before using it: call `ai_image` with command `help` and args `["<command>"]` (for example `["background"]`, `["generate"]`, `["vectorize"]`, `["assets"]`). Name the output with `--out <file>`; a cut-out with transparency is `background <file> --subject "<object>" --out <file.png>`, a vector trace is `vectorize <file> --out <file.svg>`, a new picture is `generate "<prompt>" --out <file>`. After a picture is made, look at it with `view_image`.'
+            : '';
         // The external servers of MCP: the model is told what their tools are, and only when
         // they are really there — a note about a tool that is not published is a lie.
         const mcpNote = mcpNoteOf(mcpTools);
         const gateNote = state.gate.gated ? WRITE_GATE_NOTE : '';
-        const system = [baseSystem, gateNote, skillCatalogue, memory, handOver, mcpNote].filter(Boolean).join('\n\n');
+        const system = [baseSystem, gateNote, skillCatalogue, memory, handOver, mcpNote, pictures].filter(Boolean).join('\n\n');
         let webNote = '';
         const maxTurns = Number.isSafeInteger(frame?.maxTurns) && frame.maxTurns > 0
             ? frame.maxTurns

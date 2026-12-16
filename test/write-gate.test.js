@@ -382,7 +382,7 @@ test('write_ready with path and prompt makes a back request and reports its stat
         assert.match(narrow.instructions, /answer with its whole text/);
         assert.equal(await readFile(path.join(dir, 'src', 'hello.js'), 'utf8'), 'export const hello = "hello";\n');
         // The model got the answer with the new state of the file.
-        const gateOut = client.calls[2].input.find((item) => item.type === 'function_call_output' && item.call_id === 'fc_0');
+        const gateOut = client.calls[2].input.find((item) => item.type === 'function_call_output' && item.call_id === 'call_0');
         assert.match(gateOut.output, /Write-ready\. The file src\/hello\.js is written/);
         assert.match(gateOut.output, /1\| export const hello = "hello";/);
         // The three events of the gate and the back request went to the bus.
