@@ -221,6 +221,11 @@ export function createHub({
              */
             history: [],
             /**
+             * The plan of the run: the last snapshot from `plan.updated`. A run that stops
+             * keeps it with the conversation, so a continuation restores the plan.
+             */
+            plan: null,
+            /**
              * The run that this one continues: the id of it, and the words that
              * continue it.
              */
@@ -319,6 +324,7 @@ export function createHub({
                 cwd: run.cwd,
                 prompt: run.prompt,
                 history: run.history,
+                plan: run.plan ?? null,
                 title: run.title,
                 finishedAt: now(),
             });
@@ -359,6 +365,31 @@ export function createHub({
             return;
         }
         run.history = conversation;
+    }
+
+    /**
+     * The plan of a stopped run: the snapshot of its last `plan.updated`.
+     *
+     * @param {string} runId
+     * @returns {object|null}
+     */
+    function planOf(runId) {
+        const entry = stopped.get(String(runId ?? ''));
+        return entry?.plan ?? null;
+    }
+
+    /**
+     * Keep the plan of a run: the agent tells the hub with every `plan.updated`, so a
+     * continuation restores it even when the run of the continuation is a new one.
+     *
+     * @param {string} runId
+     * @param {object|null} plan
+     * @returns {void}
+     */
+    function keepPlan(runId, plan) {
+        const run = runs.get(String(runId ?? ''));
+        if (!run) return;
+        run.plan = plan && typeof plan === 'object' ? plan : null;
     }
 
     /**
@@ -1126,6 +1157,8 @@ export function createHub({
         callClientTool,
         historyOf,
         keepHistory,
+        planOf,
+        keepPlan,
         threadOf,
         keepThread,
         waitInput,

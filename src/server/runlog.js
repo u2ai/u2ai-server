@@ -9,7 +9,8 @@
  *   of why the agent did what it did. So the run writes both into `.ai/logs/<run-id>/`:
  *
  *   - `reasoning.md` — the thinking, a block per turn;
- *   - `answer.md` — the answer of the agent (or what was streamed of it).
+ *   - `answer.md` — the answer of the agent (or what was streamed of it);
+ *   - `plan.md` — the plan and the progress of its steps, with the history of the changes.
  *
  *   The files are written at the end of a run whatever ended it — `completed`, `cancelled`,
  *   `failed`, a limit of the turns, a dropped connection — and the header says which. An
@@ -26,6 +27,7 @@
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { logsDir, writeFileAtomic } from '@u2ai/shared/house';
+import { PLAN_LOG_FILE, createPlanLog, planLogText, putPlanLog } from '../agent/plan.js';
 
 /** The most characters of the question that go into the header of a log. */
 const PROMPT_LIMIT = 2_000;
@@ -89,6 +91,8 @@ export function createRunLog() {
                 streamed: '',
                 /** The block of the thinking that is still open. */
                 open: false,
+                /** The plan and the progress of the run. */
+                planLog: createPlanLog(),
             };
             runs.set(id, record);
             // The records of the runs nobody came back to are dropped: the log is a
@@ -185,6 +189,16 @@ export function createRunLog() {
             recordOf(runId).turns += 1;
         },
         /**
+         * The plan of the run changed (created, corrected, a new plan, a step moved).
+         * @param {string} runId
+         * @param {object|null} snapshot the snapshot from `planSnapshot`
+         * @returns {void}
+         */
+        plan(runId, snapshot) {
+            if (!snapshot || !Array.isArray(snapshot.steps)) return;
+            putPlanLog(recordOf(runId).planLog, snapshot);
+        },
+        /**
          * Write the log of a run. A failure is not a failure of the run: the work is done.
          *
          * @param {string} runId
@@ -231,7 +245,15 @@ export function createRunLog() {
                 const answerFile = path.join(dir, 'answer.md');
                 await writeFileAtomic(indexFile, index);
                 await writeFileAtomic(answerFile, answerText);
-                return { dir, files: [indexFile, answerFile, ...files], error: null };
+                const writtenFiles = [indexFile, answerFile, ...files];
+                // The plan of the run: only when the run kept one.
+                const planText = record.planLog?.current ? planLogText(record.planLog, record.id) : '';
+                if (planText) {
+                    const planFile = path.join(dir, PLAN_LOG_FILE);
+                    await writeFileAtomic(planFile, planText);
+                    writtenFiles.push(planFile);
+                }
+                return { dir, files: writtenFiles, error: null };
             } catch (error) {
                 return { dir, files, error: error?.message ?? String(error) };
             }

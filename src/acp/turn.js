@@ -207,6 +207,25 @@ export async function runAcpTurn({
             });
             return;
         }
+        if (kind === 'plan.updated') {
+            // The plan and the progress of the run go to the client as the protocol's
+            // plan update: every entry carries its content, priority and status.
+            const plan = event.plan && typeof event.plan === 'object' ? event.plan : null;
+            const active = plan?.activeId ?? null;
+            const entries = Array.isArray(plan?.steps)
+                ? plan.steps.map((step) => ({
+                    content: String(step.title ?? step.id ?? ''),
+                    priority: active && step.id === active ? 0 : 1,
+                    status: step.status === 'failed' ? 'failed'
+                        : (step.status === 'done' || step.status === 'skipped' ? 'completed' : 'pending'),
+                    ...(step.id ? { id: String(step.id) } : {}),
+                }))
+                : [];
+            if (entries.length) {
+                notify({ sessionUpdate: 'plan', entries });
+            }
+            return;
+        }
         if (kind === 'tool.call.start') {
             const toolCallId = String(event.callId ?? event.id ?? acpMessageId('call'));
             // The вызов мог быть объявлен уже — из потока модели и из `runTool`. Два

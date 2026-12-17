@@ -152,6 +152,7 @@ export const EVENT_TYPES = Object.freeze([
     'subagent.start', 'subagent.status', 'subagent.done',
     'model.changed',
     'write.ready', 'back.request', 'back.result',
+    'plan.updated',
 ]);
 
 /**

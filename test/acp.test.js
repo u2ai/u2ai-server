@@ -637,6 +637,41 @@ test('the thinking of the model goes as a thought, not as an answer', async () =
     assert.equal(thoughts[0].params.update.content.text, 'thinking');
 });
 
+test('the plan and the progress go as the plan update of the protocol', async () => {
+    const { server, sent } = serverOf(profileOf({
+        ask: async ({ onEvent }) => {
+            onEvent({
+                type: 'plan.updated',
+                plan: {
+                    order: 'sequential', activeId: 'b',
+                    steps: [
+                        { id: 'a', title: 'Read', status: 'done' },
+                        { id: 'b', title: 'Write', status: 'in_progress' },
+                        { id: 'c', title: 'Check', status: 'failed' },
+                    ],
+                },
+            });
+            return { text: 'answer' };
+        },
+    }));
+    const session = await server.sessions.create({ cwd: '/tmp/project' });
+    await server.handle({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'session/prompt',
+        params: { sessionId: session.sessionId, prompt: [{ type: 'text', text: 'q' }] },
+    });
+    const plan = sent.find((message) => message.params?.update?.sessionUpdate === 'plan');
+    assert.ok(plan, 'the plan update is sent');
+    const entries = plan.params.update.entries;
+    assert.equal(entries.length, 3);
+    assert.equal(entries[0].content, 'Read');
+    assert.equal(entries[0].status, 'completed');
+    assert.equal(entries[1].status, 'pending');
+    assert.equal(entries[1].priority, 0, 'the active step goes first');
+    assert.equal(entries[2].status, 'failed');
+});
+
 test('a call of a tool is told as a call and then as its end', async () => {
     const { server, sent } = serverOf(profileOf({
         ask: async ({ onEvent }) => {

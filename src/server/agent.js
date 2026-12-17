@@ -55,6 +55,19 @@ import {
     runBackRequest,
 } from '../agent/back-request.js';
 import { createToolProxy } from '../client/proxy.js';
+import {
+    PLAN_NOTE,
+    PLAN_TOOL_NAME,
+    PLAN_TOOL_SPEC,
+    applyPlanUpdate,
+    createPlanState,
+    ensureActiveStep,
+    isPlanTool,
+    planComplete,
+    planSnapshot,
+    planStepBlock,
+    restorePlan,
+} from '../agent/plan.js';
 import { backgroundFile as backgroundFileOf, rememberBackground } from '../agent/background.js';
 import { threadMessages } from './thread.js';
 import { memoryNote } from '../tools/memory.js';
@@ -245,9 +258,9 @@ const RUN_INSTRUCTIONS = [
     // A framework the model does not know is a reason to read, not to ask the user to
     // change the system.
     'When a framework or a library is new to you (Svelte, Astro, a new version of anything), learn it yourself: read the installed skills (`read_skill`), the documentation (`fetch_url`, `web_search`) and the sources in the project. Never ask the user to change the system or its instructions for a framework — the system is not the thing to fix.',
-    // The wandering is not the work: a run that reads the sources of other packages and
-    // tries commands to see what happens spends its whole budget on looking.
+    // The instructions of the run: the plan and the progress are the backbone of the work.
     'Do not wander: when the task is to write code, write it. Reading `node_modules`, trying commands to see what happens and collecting facts about the environment are not the work — the build and the tests are the check. A plan that has taken three turns must become files.',
+    PLAN_NOTE,
     // The thinking is not the work either: a model that designs the whole solution in its
     // reasoning spends the budget of the run before the first file, and a run that is cut
     // in the middle leaves nothing on the disk.
@@ -583,6 +596,12 @@ export function createServerAgent({
         try {
             hub.publish(runId, event);
         } catch { /* the bus is gone */ }
+        // The plan of the run is kept by the hub too: a continuation restores it.
+        if (event?.type === 'plan.updated' && event.plan && typeof hub.keepPlan === 'function') {
+            try {
+                hub.keepPlan(runId, event.plan);
+            } catch { /* the plan is a hint */ }
+        }
         // The reader of the terminal sees the events of the runs too: the service is alive,
         // and the person at the terminal sees what it is doing.
         try {
@@ -753,6 +772,7 @@ export function createServerAgent({
      */
     const createRunState = (catalog = []) => ({
         catalog: Array.isArray(catalog) ? catalog : [],
+        plan: createPlanState({ enabled: false }),
         gate: {
             gated: Array.isArray(catalog) && catalog.some((tool) => isActionTool(tool)),
             open: false,
@@ -770,7 +790,164 @@ export function createServerAgent({
         turn: 0,
         model: null,
         effort: null,
+        planPressure: false,
     });
+
+    /**
+     * Turn the plan on for a run and add the plan tool to the catalog of the model.
+     *
+     * The plan tool is the tool of the agent itself (not of the catalog of the server):
+     * it is handled by the agent, and it is read-only — the write gate does not hold it.
+     *
+     * @param {object} state the state of the run
+     * @param {Array<object>} tools the tools of the run (mutated: the plan tool is added)
+     * @param {number} maxTurns the budget of the turns of one plan step
+     * @returns {void}
+     * @ai.hint pure
+     */
+    const enablePlan = (state, tools, maxTurns) => {
+        if (!state || !Array.isArray(tools) || !tools.length) return;
+        state.plan = createPlanState({ enabled: true, turnLimit: maxTurns });
+        if (Array.isArray(state.catalog)) {
+            state.catalog = tools;
+        }
+    };
+
+    /**
+     * Publish the plan and keep it in the log of the run.
+     *
+     * @param {object} run
+     * @param {object} state
+     * @param {Function|null} observer
+     * @param {boolean} [changed] whether the plan itself changed
+     * @returns {object|null} the snapshot
+     * @ai.hint pure
+     */
+    const publishPlan = (run, state, observer, changed = true) => {
+        const plan = state?.plan;
+        if (!plan?.enabled) return null;
+        const snapshot = planSnapshot(plan);
+        logs.plan(run?.id, snapshot);
+        if (changed) {
+            emit(run, observer, { type: 'plan.updated', plan: snapshot });
+        }
+        return snapshot;
+    };
+
+    /**
+     * Check the turn budget of the active plan step.
+     *
+     * A step that spent its turns is marked failed and the plan moves to the next ready
+     * step. The budget of the run is therefore **per plan step**, not for the whole work.
+     *
+     * @param {object} run
+     * @param {object} state
+     * @param {Function|null} observer
+     * @param {number} maxTurns
+     * @returns {{ stop: boolean, active: object|null }}
+     * @ai.hint io
+     */
+    const checkPlanBudget = (run, state, observer, maxTurns) => {
+        const plan = state?.plan;
+        if (!plan?.enabled) return { stop: false, active: null, reason: 'off' };
+        if (!plan.steps.length) return { stop: false, active: null, reason: 'empty' };
+        const { active } = ensureActiveStep(plan);
+        if (!active) {
+            if (planComplete(plan)) return { stop: true, active: null, reason: 'complete' };
+            const waiting = plan.steps.filter((step) => step.status === 'pending').map((step) => step.id);
+            return { stop: true, active: null, reason: 'blocked', waiting };
+        }
+        const used = Number.isSafeInteger(plan.stepTurns[active.id]) ? plan.stepTurns[active.id] : 0;
+        if (used < maxTurns) {
+            return { stop: false, active, reason: 'active' };
+        }
+        // The step spent the whole budget of the turns of one step: it is failed and the
+        // work moves to the next ready step. The run itself goes on.
+        active.status = 'failed';
+        if (!active.note) active.note = `the turn budget is spent (${maxTurns} turns)`;
+        plan.activeId = null;
+        plan.announced = '';
+        plan.blockedAnnounced = false;
+        plan.finalAnnounced = false;
+        plan.stallTurns = 0;
+        state.planPressure = true;
+        const message = `The limit of the turns for the step ${active.id} is reached: ${maxTurns}. The step is marked failed.`;
+        publish(run.id, { type: 'warning', message });
+        const next = ensureActiveStep(plan);
+        publishPlan(run, state, observer, true);
+        if (next.active) {
+            return { stop: false, active: next.active, reason: 'active' };
+        }
+        if (planComplete(plan)) return { stop: true, active: null, reason: 'complete' };
+        const waiting = plan.steps.filter((step) => step.status === 'pending').map((step) => step.id);
+        return { stop: true, active: null, reason: 'blocked', waiting };
+    };
+
+    /**
+     * Prepare the plan phase of the next turn: check the budget of the active step, pick
+     * the next ready step, announce it to the model, and ask the model to correct a
+     * blocked plan or to report a finished one.
+     *
+     * @param {{ run: object, state: object|null, observer: Function|null, maxTurns: number,
+     *           input: object[], pushUser: (text: string) => void }} options
+     * @returns {{ phase: 'free'|'planning'|'working'|'blocked'|'complete', active: object|null,
+     *   limitReached: boolean, stop: boolean }}
+     * @ai.hint io
+     */
+    const preparePlanPhase = ({ run, state, observer, maxTurns, input, pushUser }) => {
+        const plan = state?.plan;
+        if (!plan?.enabled) return { phase: 'free', active: null, limitReached: false, stop: false };
+        const say = (event) => emit(run, observer, event);
+        if (!plan.steps.length) {
+            if (plan.phaseTurns >= maxTurns) {
+                return { phase: 'planning', active: null, limitReached: true, stop: true };
+            }
+            return { phase: 'planning', active: null, limitReached: false, stop: false };
+        }
+        const check = checkPlanBudget(run, state, observer, maxTurns);
+        if (!check.stop && check.active) {
+            const active = check.active;
+            if (plan.announced !== active.id) {
+                plan.announced = active.id;
+                plan.blockedAnnounced = false;
+                plan.finalAnnounced = false;
+                plan.stallTurns = 0;
+                pushUser(planStepBlock(plan, active));
+            }
+            if (state.planPressure === true) {
+                state.planPressure = false;
+                const used = Number.isSafeInteger(plan.stepTurns[active.id]) ? plan.stepTurns[active.id] : 0;
+                const left = Math.max(1, maxTurns - used);
+                pushUser(`## The previous step ran out of its turn budget\nThe step ${active.id} is now active and has ${left} turn(s) left. Do the essential work of this step first: write the files and verify them; do not wander.`);
+            }
+            return { phase: 'working', active, limitReached: false, stop: false };
+        }
+        if (check.reason === 'blocked') {
+            const waiting = Array.isArray(check.waiting) ? check.waiting : [];
+            if (!plan.blockedAnnounced || plan.blockedVersion !== plan.version) {
+                plan.blockedAnnounced = true;
+                plan.blockedVersion = plan.version;
+                plan.stallTurns = 0;
+                say({ type: 'warning', message: `The plan has no ready step: ${waiting.join(', ')} wait for a failed or unfinished dependency. Correct the plan with ${PLAN_TOOL_NAME}.` });
+                pushUser(`## The plan is blocked\nNo step is ready: ${waiting.join(', ')} wait for a failed or unfinished dependency. Correct the plan with \`${PLAN_TOOL_NAME}\` (the full list: mark the failed step \`skipped\`, change \`dependsOn\`, or write a new plan) or give the final report of what was done.`);
+            }
+            if (plan.stallTurns >= 3) {
+                return { phase: 'blocked', active: null, limitReached: true, stop: true };
+            }
+            return { phase: 'blocked', active: null, limitReached: false, stop: false };
+        }
+        // complete
+        if (!plan.finalAnnounced || plan.finalVersion !== plan.version) {
+            plan.finalAnnounced = true;
+            plan.finalVersion = plan.version;
+            plan.stallTurns = 0;
+            pushUser('## The plan is finished\nEvery step of the plan is done, failed or skipped. Give the final report of the work: what was changed, what was checked and what failed. If new work is needed, add steps with `update_plan` (the full list) first.');
+        }
+        if (plan.stallTurns >= 3) {
+            return { phase: 'complete', active: null, limitReached: true, stop: true };
+        }
+        return { phase: 'complete', active: null, limitReached: false, stop: false };
+    };
 
     /**
      * The tools the model sees in one turn: before the gate opens only the read tools and
@@ -782,7 +959,13 @@ export function createServerAgent({
      * @ai.hint pure
      */
     const toolsForTurn = (tools, state) => {
-        if (!state?.gate?.gated) return tools;
+        const listed = (list) => [...list.filter((tool) => !isPlanTool(tool?.name)), ...(state?.plan?.enabled ? [{
+            name: PLAN_TOOL_SPEC.name,
+            description: PLAN_TOOL_SPEC.description,
+            parameters: PLAN_TOOL_SPEC.parameters,
+            category: PLAN_TOOL_SPEC.category,
+        }] : [])];
+        if (!state?.gate?.gated) return listed(tools);
         const gateSpec = {
             name: WRITE_READY_SPEC.name,
             description: WRITE_READY_SPEC.description,
@@ -792,9 +975,9 @@ export function createServerAgent({
         if (state.gate.open) {
             // The gate stays in the catalog after it opens: the model uses it for the
             // back requests — each one asks the model for the text of one file.
-            return [...tools.filter((tool) => !WRITE_READY_NAMES.includes(String(tool?.name ?? ''))), gateSpec];
+            return listed([...tools.filter((tool) => !WRITE_READY_NAMES.includes(String(tool?.name ?? ''))), gateSpec]);
         }
-        return [...tools.filter((tool) => !isActionTool(tool)), gateSpec];
+        return listed([...tools.filter((tool) => !isActionTool(tool)), gateSpec]);
     };
 
     /**
@@ -986,8 +1169,8 @@ export function createServerAgent({
             // The id вызова: без него редактор не может связать начало и конец
             // одного вызова инструмента.
             callId,
-            category: TOOL_SPECS[name]?.category ?? (WRITE_READY_NAMES.includes(name) ? WRITE_READY_SPEC.category : null),
-            risk: TOOL_SPECS[name]?.risk ?? (WRITE_READY_NAMES.includes(name) ? WRITE_READY_SPEC.risk : null),
+            category: TOOL_SPECS[name]?.category ?? (isPlanTool(name) ? PLAN_TOOL_SPEC.category : (WRITE_READY_NAMES.includes(name) ? WRITE_READY_SPEC.category : null)),
+            risk: TOOL_SPECS[name]?.risk ?? (isPlanTool(name) ? PLAN_TOOL_SPEC.risk : (WRITE_READY_NAMES.includes(name) ? WRITE_READY_SPEC.risk : null)),
         };
         // The вызов уже объявлен событием `tool.call.start` из потока модели — но шина
         // читает свои кадры, и они должны быть и у неё.
@@ -1020,6 +1203,50 @@ export function createServerAgent({
                 error: answer?.error ?? null,
             };
         };
+        // **The plan and the progress.** The plan tool changes no file: it is always open,
+        // and a step whose budget is spent cannot touch the world either.
+        if (isPlanTool(name)) {
+            if (!state?.plan?.enabled) {
+                return finish({
+                    ok: false,
+                    output: '',
+                    summary: 'plan is not available',
+                    changes: [],
+                    error: `${PLAN_TOOL_NAME} is not a tool of this run.`,
+                });
+            }
+            const limit = Number.isSafeInteger(state.plan.turnLimit) ? state.plan.turnLimit : 24;
+            const applied = applyPlanUpdate(state.plan, args ?? {});
+            if (!applied.ok) {
+                return finish({
+                    ok: false,
+                    output: '',
+                    summary: 'plan rejected',
+                    changes: [],
+                    error: applied.error,
+                });
+            }
+            const snapshot = publishPlan(run, state, observer, true);
+            // The model may mark its step done without naming the next one: the next ready
+            // step is already active in the snapshot (`applyPlanUpdate` picks it), and it
+            // is announced to the model on the next turn (`preparePlanPhase`).
+            const { active } = ensureActiveStep(state.plan);
+            let output = applied.output;
+            if (active) {
+                const used = Number.isSafeInteger(state.plan.stepTurns[active.id]) ? state.plan.stepTurns[active.id] : 0;
+                const left = Math.max(1, limit - used);
+                if (left <= Math.max(1, Math.ceil(limit / 5))) {
+                    output += `\n\nWarning: the step ${active.id} has ${left} turn(s) left of its budget: finish what is essential first, and write the files.`;
+                }
+            }
+            return finish({
+                ok: true,
+                output,
+                summary: `plan ${snapshot.progress.done + snapshot.progress.failed + snapshot.progress.skipped}/${snapshot.progress.total}`,
+                changes: [],
+                error: null,
+            });
+        }
         // **The write gate.** A run with writing tools inspects first and opens the gate
         // with `write_ready`; an action called before the gate — or in the turn of the gate
         // itself — is not run.
@@ -1393,6 +1620,11 @@ export function createServerAgent({
             : (Number.isSafeInteger(config?.limits?.maxTurns) && config.limits.maxTurns > 0
                 ? config.limits.maxTurns
                 : 24);
+        // **The plan and the progress.** A run with tools keeps a plan: the plan tool is
+        // offered to the model, and the budget of the turns is counted for every step.
+        if (tools.length && mode !== 'chat') {
+            enablePlan(state, tools, maxTurns);
+        }
         // The events of the run идут в наблюдателя: `publish` уже зовёт `onEvent`, но
         // здесь у прогона нет читателя шины — поэтому подписка своя.
         const seen = typeof observer === 'function'
@@ -1401,7 +1633,10 @@ export function createServerAgent({
         const changes = [];
         let text = '';
         let limitReached = false;
-        for (let turn = 1; turn <= maxTurns; turn += 1) {
+        const pushInput = (line) => {
+            input.push({ role: 'user', content: [textPart(String(line ?? ''))] });
+        };
+        for (let turn = 1; ; turn += 1) {
             // **The слова оператора.** The клиент может прислать текст, пока агент
             // работает: слова ждут своего хода и попадают в запрос модели как слова
             // пользователя. The same rule the bus of the house keeps — the input of the
@@ -1414,10 +1649,7 @@ export function createServerAgent({
                     .map((line) => `- ${line}`)
                     .join('\n');
                 if (words) {
-                    input.push({
-                        role: 'user',
-                        content: [textPart(`## The operator says\n${words}`)],
-                    });
+                    pushInput(`## The operator says\n${words}\n\nIf the words change the work, correct the plan with \`${PLAN_TOOL_NAME}\` first.`);
                 }
             }
             // **The model may change under the work** — the client names another one while
@@ -1428,13 +1660,10 @@ export function createServerAgent({
                 const previous = currentModel;
                 currentModel = nextModel;
                 if (previous) {
-                    input.push({
-                        role: 'user',
-                        content: [textPart(
-                            `## The model is changed\nFrom now on you are ${currentModel}. You take over from ${previous}.`
-                            + ' The work is going on: everything above — the task, what was read, what was written, the results of the tools — is yours now. Continue it from where it stopped. Do not begin again, and do not ask again what was already answered.',
-                        )],
-                    });
+                    pushInput(
+                        `## The model is changed\nFrom now on you are ${currentModel}. You take over from ${previous}.`
+                        + ' The work is going on: everything above — the task, what was read, what was written, the results of the tools — is yours now. Continue it from where it stopped. Do not begin again, and do not ask again what was already answered.',
+                    );
                     seen?.({ type: 'model.changed', model: currentModel, previous });
                 }
             }
@@ -1442,14 +1671,36 @@ export function createServerAgent({
             state.gate.readyAtTurnStart = state.gate.open;
             state.model = currentModel;
             state.effort = frame?.effort ?? null;
+            // **The plan phase of the turn:** the budget of the active step, the next step,
+            // a blocked plan or a finished one. Without the plan the run keeps the flat
+            // budget of the turns.
+            let phaseInfo = { phase: 'free', active: null, limitReached: false, stop: false, reason: 'off' };
+            if (state.plan.enabled) {
+                phaseInfo = preparePlanPhase({ run, state, observer: seen, maxTurns, input, pushUser: pushInput });
+                if (phaseInfo.stop) {
+                    limitReached = true;
+                    if (phaseInfo.reason === 'blocked') {
+                        const waiting = (phaseInfo.waiting ?? []).join(', ');
+                        seen?.({ type: 'warning', message: `The plan has no ready step: ${waiting || 'a failed dependency'}. The run stops.` });
+                    } else if (phaseInfo.reason === 'complete') {
+                        seen?.({ type: 'warning', message: 'The plan is finished, but the model did not give the final report. The run stops.' });
+                    } else if (phaseInfo.reason === 'planning') {
+                        seen?.({ type: 'warning', message: `The limit of the turns is reached: ${maxTurns} — the plan was not written.` });
+                    }
+                    break;
+                }
+            } else if (turn > maxTurns) {
+                limitReached = true;
+                break;
+            }
             if (state.gate.open && !state.gate.craftSent) {
                 state.gate.craftSent = true;
-                input.push({ role: 'user', content: [textPart(WRITE_CRAFT)] });
+                pushInput(WRITE_CRAFT);
             }
             if (state.gate.open && !state.gate.purposeApplied) {
                 state.gate.purposeApplied = true;
                 const block = purposeBlock({ purpose: state.gate.purpose, guides: state.gate.guides });
-                if (block) input.push({ role: 'user', content: [textPart(block)] });
+                if (block) pushInput(block);
             }
             const turning = toolsForTurn(tools, state);
             const writeTurn = Boolean(state.gate.open && state.gate.signaledTurn !== turn);
@@ -1479,6 +1730,7 @@ export function createServerAgent({
                 }
                 return { text, stopReason: 'end_turn' };
             }
+            let planUpdated = false;
             for (const call of calls) {
                 // The hand-over to a sub-agent: the tool of the catalog says what has to
                 // happen, and the spawner of this run does it. The report of the sub-agent
@@ -1532,7 +1784,11 @@ export function createServerAgent({
                     continue;
                 }
                 const callId = call.callId ?? call.id ?? null;
+                const versionBefore = state.plan.version;
                 const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes, callId, seen, state);
+                if (isPlanTool(call.name) && state.plan.version > versionBefore) {
+                    planUpdated = true;
+                }
                 const id = call.apiCallId ?? callId;
                 input.push({
                     type: 'function_call',
@@ -1549,11 +1805,28 @@ export function createServerAgent({
                     output: toolOutputOf(result),
                 });
             }
+            // **The counter of the turn:** the turn is counted to the active step of the
+            // plan (or to the planning phase before the plan exists). Without the plan the
+            // flat budget of the run counts the turns itself.
+            if (state.plan.enabled) {
+                if (phaseInfo.phase === 'planning') {
+                    if (!planUpdated) state.plan.phaseTurns = (state.plan.phaseTurns ?? 0) + 1;
+                } else if (phaseInfo.active) {
+                    const id = phaseInfo.active.id;
+                    state.plan.stepTurns[id] = (state.plan.stepTurns[id] ?? 0) + 1;
+                }
+                if (phaseInfo.phase !== 'working' && !planUpdated) {
+                    state.plan.stallTurns = (state.plan.stallTurns ?? 0) + 1;
+                } else if (planUpdated) {
+                    state.plan.stallTurns = 0;
+                }
+            }
             logs.turn(run.id);
         }
-        limitReached = true;
         seen?.({ type: 'text.done', text });
-        seen?.({ type: 'warning', message: `The limit of the turns is reached: ${maxTurns}.` });
+        if (!limitReached) {
+            seen?.({ type: 'warning', message: `The limit of the turns is reached: ${maxTurns}.` });
+        }
         return { text, stopReason: limitReached ? 'max_turn_requests' : 'end_turn' };
     };
 
@@ -1625,19 +1898,19 @@ export function createServerAgent({
         // written, the rights, the memory of the run. The new model continues the work of
         // the one before it — and is told so, because it must not begin again.
         let current = asked;
-        for (let turn = 1; turn <= maxTurns; turn += 1) {
+        const pushInput = (line) => {
+            input.push({ role: 'user', content: [textPart(String(line ?? ''))] });
+        };
+        for (let turn = 1; ; turn += 1) {
             const next = typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
             if (next && next !== current) {
                 const previous = current;
                 current = next;
-                input.push({
-                    role: 'user',
-                    content: [textPart(
-                        `## The model is changed\nFrom now on you are ${current}.`
-                        + (previous ? ` You take over from ${previous}.` : '')
-                        + ' The work is going on: everything above — the task, what was read, what was written, the results of the tools — is yours now. Continue it from where it stopped. Do not begin again, and do not ask again what was already answered.',
-                    )],
-                });
+                pushInput(
+                    `## The model is changed\nFrom now on you are ${current}.`
+                    + (previous ? ` You take over from ${previous}.` : '')
+                    + ' The work is going on: everything above — the task, what was read, what was written, the results of the tools — is yours now. Continue it from where it stopped. Do not begin again, and do not ask again what was already answered.',
+                );
                 publish(run.id, { type: 'model.changed', model: current, previous });
             }
             if (state) {
@@ -1646,16 +1919,38 @@ export function createServerAgent({
                 state.model = current;
                 state.effort = frame?.effort ?? null;
             }
+            // **The plan phase of the turn:** the budget of the active step, the next step,
+            // a blocked plan or a finished one. Without the plan the run keeps the flat
+            // budget of the turns.
+            let phaseInfo = { phase: 'free', active: null, limitReached: false, stop: false, reason: 'off', waiting: null };
+            if (state?.plan?.enabled) {
+                phaseInfo = preparePlanPhase({ run, state, observer: null, maxTurns, input, pushUser: pushInput });
+                if (phaseInfo.stop) {
+                    limitReached = true;
+                    if (phaseInfo.reason === 'blocked') {
+                        const waiting = (phaseInfo.waiting ?? []).join(', ');
+                        publish(run.id, { type: 'warning', message: `The plan has no ready step: ${waiting || 'a failed dependency'}. The run stops.` });
+                    } else if (phaseInfo.reason === 'complete') {
+                        publish(run.id, { type: 'warning', message: 'The plan is finished, but the model did not give the final report. The run stops.' });
+                    } else if (phaseInfo.reason === 'planning') {
+                        publish(run.id, { type: 'warning', message: `The limit of the turns is reached: ${maxTurns} — the plan was not written.` });
+                    }
+                    break;
+                }
+            } else if (turn > maxTurns) {
+                limitReached = true;
+                break;
+            }
             // **The craft and the guides of the write.** They arrive in the turn of the
             // write, right after the gate — not in the prompt from the start.
             if (state?.gate?.open && !state.gate.craftSent) {
                 state.gate.craftSent = true;
-                input.push({ role: 'user', content: [textPart(WRITE_CRAFT)] });
+                pushInput(WRITE_CRAFT);
             }
             if (state?.gate?.open && !state.gate.purposeApplied) {
                 state.gate.purposeApplied = true;
                 const block = purposeBlock({ purpose: state.gate.purpose, guides: state.gate.guides });
-                if (block) input.push({ role: 'user', content: [textPart(block)] });
+                if (block) pushInput(block);
             }
             const turnTools = state ? toolsForTurn(tools, state) : tools;
             // The write turn gets the budget that the estimate of the gate earned; the
@@ -1686,6 +1981,7 @@ export function createServerAgent({
                 await keepLog(run, frame, 'completed', text);
                 return { text, turns: turn, limitReached: false };
             }
+            let planUpdated = false;
             for (const call of calls) {
                 // The hand-over to a sub-agent: the tool of the catalog says what has to
                 // happen, and the spawner of this run does it. The report of the sub-agent
@@ -1703,7 +1999,11 @@ export function createServerAgent({
                     continue;
                 }
                 const callId = call.callId ?? call.id ?? null;
+                const versionBefore = state?.plan?.version ?? 0;
                 const result = await runTool(run, frame, call.name, call.arguments ?? {}, signal, changes, callId, null, state);
+                if (isPlanTool(call.name) && (state?.plan?.version ?? 0) > versionBefore) {
+                    planUpdated = true;
+                }
                 const id = call.apiCallId ?? callId;
                 input.push({
                     type: 'function_call',
@@ -1720,6 +2020,22 @@ export function createServerAgent({
                     output: toolOutputOf(result),
                 });
             }
+            // **The counter of the turn:** the turn is counted to the active step of the
+            // plan (or to the planning phase before the plan exists). Without the plan the
+            // flat budget of the run counts the turns itself.
+            if (state?.plan?.enabled) {
+                if (phaseInfo.phase === 'planning') {
+                    if (!planUpdated) state.plan.phaseTurns = (state.plan.phaseTurns ?? 0) + 1;
+                } else if (phaseInfo.active) {
+                    const id = phaseInfo.active.id;
+                    state.plan.stepTurns[id] = (state.plan.stepTurns[id] ?? 0) + 1;
+                }
+                if (phaseInfo.phase !== 'working' && !planUpdated) {
+                    state.plan.stallTurns = (state.plan.stallTurns ?? 0) + 1;
+                } else if (planUpdated) {
+                    state.plan.stallTurns = 0;
+                }
+            }
             // The conversation grows with every turn — and it is kept, so the run that
             // stops at the limit may be continued.
             keep(input, text);
@@ -1729,7 +2045,9 @@ export function createServerAgent({
             await keepLog(run, frame, 'in progress', text);
         }
         publish(run.id, { type: 'text.done', text });
-        publish(run.id, { type: 'warning', message: `The limit of the turns is reached: ${maxTurns}.` });
+        if (!limitReached) {
+            publish(run.id, { type: 'warning', message: `The limit of the turns is reached: ${maxTurns}.` });
+        }
         await keepLog(run, frame, 'incomplete', text);
         return { text, turns: maxTurns, limitReached: true };
     };
@@ -1851,6 +2169,18 @@ export function createServerAgent({
         const maxTurns = Number.isSafeInteger(frame?.maxTurns) && frame.maxTurns > 0
             ? frame.maxTurns
             : (config?.limits?.maxTurns ?? 24);
+        // **The plan and the progress.** A work run (not chat, not without tools) keeps a
+        // plan: the plan tool is offered to the model, the progress goes to the bus, and
+        // the budget of the turns is counted for every plan step separately.
+        const continuesRun = typeof frame?.continue === 'string' ? frame.continue.trim() : '';
+        if (command !== 'chat' && tools.length && frame?.noTools !== true) {
+            enablePlan(state, tools, maxTurns);
+            if (continuesRun && typeof hub?.planOf === 'function') {
+                if (restorePlan(state.plan, hub.planOf(continuesRun))) {
+                    publish(run.id, { type: 'plan.updated', plan: planSnapshot(state.plan) });
+                }
+            }
+        }
         const changes = [];
         let status = 'failed';
         try {
@@ -1955,20 +2285,29 @@ export function createServerAgent({
                 await work();
             }
             status = 'completed';
-            hub.finish(run.id, 'completed', 0);
         } catch (error) {
             if (signal?.aborted) {
                 status = 'cancelled';
-                hub.finish(run.id, 'cancelled', 130);
-                return;
+            } else {
+                publish(run.id, { type: 'error', message: error?.message ?? String(error) });
+                status = 'failed';
             }
-            publish(run.id, { type: 'error', message: error?.message ?? String(error) });
-            hub.finish(run.id, 'failed', 1);
         } finally {
+            // The log and the contract of the project are finished **before** the client
+            // hears that the run ended: a client that closes the folder at once must not
+            // race with the files of the log.
             await sign(run, frame, changes, status, command);
-            // The log of the run — whatever ended it: the thinking and the answer, whole
-            // or broken. A run that waits for its client keeps the record: it may go on.
+            // The log of the run — whatever ended it: the thinking, the answer and the
+            // plan, whole or broken. A run that waits for its client keeps the record:
+            // it may go on.
             await keepLog(run, frame, status);
+            if (status === 'completed') {
+                hub.finish(run.id, 'completed', 0);
+            } else if (status === 'cancelled') {
+                hub.finish(run.id, 'cancelled', 130);
+            } else {
+                hub.finish(run.id, 'failed', 1);
+            }
             if (status === 'completed' || status === 'failed') {
                 logs.forget(run.id);
             }

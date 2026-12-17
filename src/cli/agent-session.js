@@ -257,10 +257,13 @@ export async function runAgentSession({
      */
     const show = () => input.setLocation?.({ model: shownModel(), mode: settings.mode });
 
+    /** The thinking of the turn that is coming: the whole block goes to the log when it is over. */
+    let thinking = '';
     /**
      * The events of the work: the dashboard gets every one of them, and the ordinary
      * output of the worker gets the ones that say something in a line. The pieces of the
-     * stream are not lines: the dashboard shows them in the thought of the shell.
+     * stream are not lines: the dashboard shows them in the thought of the shell, and the
+     * whole thinking of a turn goes to the ordinary log when the turn is over.
      * @param {object} event
      * @returns {void}
      */
@@ -268,6 +271,24 @@ export async function runAgentSession({
         const type = String(event?.type ?? '');
         shell(event);
         if (current && type === 'text.done') current.answer = String(event.text ?? '');
+        if (type === 'reasoning.start') {
+            thinking = '';
+        } else if (type === 'reasoning.delta') {
+            thinking += String(event.text ?? '');
+        } else if (type === 'reasoning.done') {
+            const whole = String(event.text ?? '') || thinking;
+            thinking = '';
+            if (whole.trim()) out(`thinking: ${whole.trim()}`);
+        } else if (type === 'plan.updated' && event.plan && Array.isArray(event.plan.steps)) {
+            // The plan and the progress: the ordinary log reads like the plan of the work.
+            const plan = event.plan;
+            const lines = [`plan (${plan.order === 'graph' ? 'dependencies' : 'sequential'})${plan.explanation ? `: ${plan.explanation}` : ''}`];
+            for (const step of plan.steps) {
+                const mark = step.id === plan.activeId ? '>' : (step.status === 'done' ? 'x' : (step.status === 'failed' ? '!' : ' '));
+                lines.push(`  [${mark}] ${step.id}: ${step.title} (${step.status})${step.note ? ` — ${step.note}` : ''}`);
+            }
+            out(lines.join('\n'));
+        }
         if (current && type === 'tool.call.done') {
             for (const change of Array.isArray(event.changes) ? event.changes : []) {
                 const file = String(change?.path ?? '').trim();

@@ -30,6 +30,10 @@ export function detectMode() {
 /**
  * The line of one event of a run.
  *
+ * The thinking of the model (`reasoning.*`) is a part of the log: the pieces go to the
+ * ordinary output one after another (the stream) — the agent session joins them into one
+ * block, and a plain renderer writes them as they come.
+ *
  * @param {object} event the event of the run
  * @returns {string}
  * @exports
@@ -37,6 +41,14 @@ export function detectMode() {
  */
 export function eventLine(event) {
     const type = String(event?.type ?? 'event');
+    if (type === 'reasoning.start') return '[reasoning]';
+    if (type === 'reasoning.delta') return `[reasoning] ${String(event?.text ?? '')}`;
+    if (type === 'reasoning.done') return `[reasoning.done] ${String(event?.text ?? '')}`;
+    if (type === 'plan.updated' && event?.plan && Array.isArray(event.plan.steps)) {
+        const plan = event.plan;
+        const steps = plan.steps.map((step, index) => `${index + 1}. [${step.status}] ${step.title}`).join('; ');
+        return `[plan] ${steps}`;
+    }
     const text = event?.text ?? event?.name ?? event?.error ?? '';
     return text ? `[${type}] ${text}` : `[${type}]`;
 }
