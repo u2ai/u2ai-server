@@ -131,6 +131,24 @@ test('contentOf reads JSON, fenced text and plain text', () => {
     assert.equal(contentOf({ text: '   ' }), '');
 });
 
+test('an empty back response retries with streaming before writing', async () => {
+    const client = fakeClient([answerOf(''), answerOf('const value = 1;')]);
+    let written = '';
+    const result = await runBackRequest({ client, path: 'new.js', prompt: 'write it', root: ROOT, write: async (rel, text) => { written = text; } });
+    assert.equal(result.ok, true);
+    assert.equal(written, 'const value = 1;');
+    assert.deepEqual(client.calls.map((call) => call.stream), [false, true]);
+});
+
+test('an incomplete back response never writes partial content', async () => {
+    const client = fakeClient([{ ...answerOf('partial'), status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }]);
+    let writes = 0;
+    const result = await runBackRequest({ client, path: 'new.js', prompt: 'write it', root: ROOT, write: async () => { writes++; } });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /max_output_tokens/);
+    assert.equal(writes, 0);
+});
+
 test('regionOf takes the asked range with context, the whole file when it fits, or its head', () => {
     const text = Array.from({ length: 100 }, (_, index) => `line ${index + 1}`).join('\n');
     const range = regionOf(text, { from: 50, to: 52 });

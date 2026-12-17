@@ -551,9 +551,11 @@ export async function runBackRequest({
         from,
         to,
     });
-    let raw;
-    try {
-        raw = await client.responses.create({
+    let parsed;
+    for (const stream of [false, true]) {
+        let raw;
+        try {
+            raw = await client.responses.create({
             model: model ?? null,
             instructions,
             input: [{ role: 'user', content: [textPart(input)] }],
@@ -565,15 +567,21 @@ export async function runBackRequest({
                 ? budget
                 : writeBudgetFor(model, config, null, estimate),
             verbosity: null,
-            stream: false,
+            stream,
             signal,
             onEvent: notify ?? null,
-        });
-    } catch (error) {
-        const message = String(error?.message ?? error ?? 'The host did not answer.');
-        return failed(message, '', current);
+            });
+        } catch (error) {
+            const message = String(error?.message ?? error ?? 'The host did not answer.');
+            return failed(message, '', current);
+        }
+        parsed = parseResponse(raw);
+        if (contentOf(parsed).trim() || parsed.refusal || parsed.error || signal?.aborted) break;
     }
-    const parsed = parseResponse(raw);
+    if (parsed?.status === 'incomplete' || parsed?.status === 'failed' || parsed?.error) {
+        const detail = parsed.raw?.incomplete_details?.reason ?? parsed.error?.message ?? parsed.status;
+        return failed(`The model response was not complete: ${detail}. No file was written.`, '', current);
+    }
     const content = contentOf(parsed);
     if (!content.trim()) {
         const error = parsed.refusal ? `The model refused: ${parsed.refusal}` : 'The model answered with no text of the file.';
