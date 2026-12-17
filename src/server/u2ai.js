@@ -555,6 +555,7 @@ export function createHub({
             // that blinked must not throw the work away. The owner that comes back
             // takes it again — and the run is ended only when the client gives it up.
             run.status = 'waiting';
+            run.previousOwnerId = socket.id;
             run.ownerId = null;
             run.controller?.abort();
             run.waitingSince = now();
@@ -621,7 +622,7 @@ export function createHub({
         socket.subs.add(run.id);
         broadcast(runStartedFrame(publicRun(run)));
         if (frame.command === 'chat' && prompt.trim()) run.queue.push(prompt);
-        void Promise.resolve(onStart(run, frame)).catch((error) => {
+        run.startPromise = Promise.resolve().then(() => onStart(run, frame)).catch((error) => {
             publish(run.id, { type: 'warning', message: error?.message ?? String(error) });
             finish(run.id, 'failed', error?.exitCode ?? 1);
         });
@@ -690,11 +691,21 @@ export function createHub({
                 }
                 run.ownerId = socket.id;
                 run.status = 'running';
+                socket.subs.add(run.id);
+                for (const [name, holderId] of run.holders) {
+                    if (holderId === run.previousOwnerId) run.holders.set(name, socket.id);
+                }
                 // The run is alive again — and the model continues the work.
                 run.controller = new AbortController();
-                if (typeof run.resume === 'function') {
-                    void run.resume();
-                }
+                const controller = run.controller;
+                run.startPromise = Promise.resolve(run.startPromise).then(() => {
+                    if (run.status === 'running' && run.controller === controller && typeof run.resume === 'function') {
+                        return run.resume();
+                    }
+                }).catch((error) => {
+                        publish(run.id, { type: 'error', message: error?.message ?? String(error) });
+                        finish(run.id, 'failed', 1);
+                });
                 send(socket, runStartedFrame(publicRun(run)));
                 publish(run.id, { type: 'text.delta', text: '' });
                 return;

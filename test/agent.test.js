@@ -360,6 +360,67 @@ test('a failure of the model is an event, not a crash', async () => {
     assert.equal(hub.finished[0].status, 'failed');
 });
 
+test('a disconnected invocation does not finish a waiting or resumed run', async () => {
+    for (const resumed of [false, true]) {
+        const hub = fakeHub();
+        let started;
+        const waiting = new Promise((resolve) => { started = resolve; });
+        const client = { responses: { async create(params) {
+            started();
+            return new Promise((resolve, reject) => {
+                params.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+            });
+        } } };
+        const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+        const { run, frame } = runOf();
+        run.status = 'running';
+        const work = agent.start(run, frame);
+        await waiting;
+        run.status = 'waiting';
+        run.controller.abort();
+        if (resumed) {
+            run.status = 'running';
+            run.controller = new AbortController();
+        }
+        await work;
+        assert.equal(hub.finished.length, 0);
+    }
+});
+
+test('a bus run resumes after disconnect and delivers its answer to the new socket', async () => {
+    let notifyStarted;
+    const started = new Promise((resolve) => { notifyStarted = resolve; });
+    let calls = 0;
+    const client = { responses: { async create(params) {
+        calls += 1;
+        if (calls > 1) return answerOf('resumed answer');
+        notifyStarted();
+        return new Promise((resolve, reject) => {
+            params.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+    } } };
+    let agent;
+    const hub = createHub({ token: TOKEN, onStart: (run, frame) => agent.start(run, frame) });
+    agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const oldFrames = [];
+    const old = hub.connect({ send: (frame) => oldFrames.push(frame), close() {} });
+    await hub.receive(old, { type: 'hello', role: 'client', token: TOKEN });
+    await hub.receive(old, { type: 'start', command: 'ask', prompt: 'test' });
+    await started;
+    const id = oldFrames.find((frame) => frame.type === 'run.started').run.id;
+    hub.disconnect(old);
+    const frames = [];
+    const next = hub.connect({ send: (frame) => frames.push(frame), close() {} });
+    await hub.receive(next, { type: 'hello', role: 'client', token: TOKEN });
+    await hub.receive(next, { type: 'resume', runId: id });
+    for (let i = 0; i < 1000 && !frames.some((frame) => frame.type === 'run.ended'); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(frames.find((frame) => frame.type === 'run.ended')?.status, 'completed');
+    assert.ok(frames.some((frame) => frame.type === 'run.event' && frame.event.text === 'resumed answer'));
+    assert.equal(calls, 2);
+});
+
 test('the agent answers the runs of the clients of the bus', async () => {
     const client = fakeClient([answerOf('the answer')]);
     let agent = null;

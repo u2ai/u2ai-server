@@ -1880,6 +1880,7 @@ export function createServerAgent({
      */
     const complete = async (run, frame, { input, tools, system, signal, maxTurns, changes = null, state = null }) => {
         let text = '';
+        let limitReached = false;
         // The model of the run: the frame of the client names it, and the house keeps
         // its own when the frame says nothing.
         const asked = typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
@@ -2168,7 +2169,7 @@ export function createServerAgent({
         // The pictures of the house: the model must know the CLI is there and that its
         // help is one call away — without the note the model guesses the flags and fails.
         const pictures = ownNames.includes('ai_image')
-            ? 'The `ai_image` tool runs the `ai-image` CLI of the house. Read the help of a command before using it: call `ai_image` with command `help` and args `["<command>"]` (for example `["background"]`, `["generate"]`, `["crop"]`, `["assets"]`). Name the output with `--out <file>`; a cut-out with transparency is `background <file> --subject "<object>" --out <file.png>`, a vector trace is `vectorize <file> --out <file.svg>`, a new picture is `generate "<prompt>" --out <file>`. After a picture is made, look at it with `view_image`.'
+            ? 'The `ai_image` tool runs the `ai-image` CLI of the house. Read the help of a command before using it: call `ai_image` with command `help` and args `["<command>"]` (for example `["background"]`, `["generate"]`, `["crop"]`, `["assets"]`). Name the output with `--out <file>`; a cut-out with transparency is `background <file> --subject "<object>" --out <file.png>`, a vector trace is `vectorize <file> --out <file.svg>`, a new picture is `generate "<prompt>" --out <file>`. A trace is not proof of visual fidelity: compare the rendered SVG with the source, including text, clipping, transparent edges and proportions. Do not invent unreadable lettering or claim an unverified asset is accurate. Keep source files intact. After a picture is made, look at it with `view_image`.'
             : '';
         const cliNote = ownNames.includes('ai_cli')
             ? 'The `ai_cli` tool is the free door to every CLI of the house (`ai-image`, `ai-measure`, `ai-decompose`, `ai-webdev`, `ai`) with its own flags; `ai_cli_help` is the manual. The `ai_measure` tool measures a reference (palette, `crop --smart --aspect 16:9 --focus x,y,w,h`, split, tokens); the `asset_*` tools reach the shared library of the house. A crop keeps the details of the main element: name its box with `--focus "x,y,w,h"`.'
@@ -2283,12 +2284,14 @@ export function createServerAgent({
                     });
                 };
                 run.resume = async () => {
+                    const resumeSignal = signalOf();
                     try {
                         await work();
+                        if (resumeSignal?.aborted || run.controller?.signal !== resumeSignal) return;
                         status = 'completed';
                         hub.finish(run.id, 'completed', 0);
                     } catch (error) {
-                        if (run.controller?.signal?.aborted) {
+                        if (resumeSignal?.aborted || run.controller?.signal !== resumeSignal) {
                             return;
                         }
                         publish(run.id, { type: 'error', message: error?.message ?? String(error) });
@@ -2306,6 +2309,11 @@ export function createServerAgent({
                 status = 'failed';
             }
         } finally {
+            // A disconnected run is waiting, not cancelled. Its old invocation must not
+            // finish a resumed run either: resume replaces the controller with a new one.
+            if (signal?.aborted && (run.status === 'waiting' || run.controller?.signal !== signal)) {
+                return;
+            }
             // The log and the contract of the project are finished **before** the client
             // hears that the run ended: a client that closes the folder at once must not
             // race with the files of the log.

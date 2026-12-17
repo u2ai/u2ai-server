@@ -113,6 +113,15 @@ test('a run is announced, reported and ended', async () => {
     assert.equal(started.length, 1);
 });
 
+test('a synchronous start failure ends the run without escaping receive', async () => {
+    const hub = createHub({ token: TOKEN, onStart() { throw new Error('start failed'); } });
+    const { socket, transport } = await client(hub);
+    await hub.receive(socket, { type: 'start', command: 'ask', prompt: 'hi' });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(transport.last('run.ended').status, 'failed');
+    assert.match(transport.last('run.event').event.message, /start failed/);
+});
+
 test('a start frame with an unknown field is refused', async () => {
     const hub = createHub({ token: TOKEN });
     const { socket, transport } = await client(hub);
@@ -243,6 +252,7 @@ test('the run of an owner that dies waits for it', async () => {
     const owner = await client(hub);
     await hub.receive(owner.socket, { type: 'start', command: 'run', prompt: 'x' });
     const runId = hub.runs.keys().next().value;
+    await hub.receive(owner.socket, { type: 'processing.claim', runId, tools: ['read_file'] });
     hub.disconnect(owner.socket);
     assert.equal(hub.runs.has(runId), true, 'the run must wait for its owner');
     assert.equal(hub.runs.get(runId).status, 'waiting');
@@ -251,6 +261,9 @@ test('the run of an owner that dies waits for it', async () => {
     await hub.receive(back.socket, { type: 'resume', runId });
     assert.equal(hub.runs.get(runId).status, 'running');
     assert.equal(hub.runs.get(runId).ownerId, back.socket.id);
+    assert.equal(hub.runs.get(runId).holders.get('read_file'), back.socket.id);
+    hub.publish(runId, { type: 'text.delta', text: 'back' });
+    assert.equal(back.transport.last('run.event').event.text, 'back');
 });
 
 test('the resume of a run that does not wait is refused', async () => {
