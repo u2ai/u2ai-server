@@ -735,9 +735,12 @@ export function createHub({
                 const run = owned(socket, frame.runId);
                 if (!run) return;
                 const text = typeof frame.text === 'string' ? frame.text : '';
+                const input = frame.images?.length || frame.files?.length
+                    ? { text, images: frame.images ?? [], files: frame.files ?? [] }
+                    : text;
                 const waiter = run.waiters.shift();
-                if (waiter) waiter.resolve(text);
-                else run.queue.push(text);
+                if (waiter) waiter.resolve(input);
+                else run.queue.push(input);
                 return;
             }
             case 'approve':

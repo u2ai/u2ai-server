@@ -448,6 +448,43 @@ test('the agent answers the runs of the clients of the bus', async () => {
     assert.equal(ended.status, 'completed');
 });
 
+test('steering with an image reaches the next model request without cancelling the run', async () => {
+    let release;
+    let started;
+    const firstStarted = new Promise((resolve) => { started = resolve; });
+    const calls = [];
+    const modelClient = { responses: { async create(params) {
+        calls.push(params);
+        if (calls.length === 1) {
+            started();
+            await new Promise((resolve) => { release = resolve; });
+            return answerOf('first answer');
+        }
+        return answerOf('steered answer');
+    } } };
+    let agent;
+    const hub = createHub({ token: TOKEN, onStart: (run, frame) => agent.start(run, frame) });
+    agent = createServerAgent({ hub, config: { model: 'test-model' }, client: modelClient, root: ROOT });
+    const frames = [];
+    const socket = hub.connect({ send: (frame) => frames.push(frame), close() {} });
+    await hub.receive(socket, { type: 'hello', role: 'client', token: TOKEN });
+    await hub.receive(socket, { type: 'start', command: 'run', prompt: 'original task', noTools: true });
+    await firstStarted;
+    const id = frames.find((frame) => frame.type === 'run.started').run.id;
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=';
+    await hub.receive(socket, { type: 'input', runId: id, text: 'inspect this', images: [{ name: 'pixel.png', mime: 'image/png', data: png }] });
+    release();
+    for (let i = 0; i < 1000 && !frames.some((frame) => frame.type === 'run.ended'); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(frames.find((frame) => frame.type === 'run.ended')?.status, 'completed');
+    assert.equal(calls.length, 2);
+    const input = JSON.stringify(calls[1].input);
+    assert.match(input, /original task/);
+    assert.match(input, /inspect this/);
+    assert.match(input, /data:image\/png;base64/);
+});
+
 test('the run signs the house of the project: the state and the contract', async () => {
     const hub = fakeHub({
         answers: [{ output: 'written', summary: 'wrote 1 file', changes: [{ op: 'create', path: 'notes.md' }] }],

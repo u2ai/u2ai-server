@@ -99,6 +99,14 @@ export function validateFrame(frame) {
             if (frame.text !== undefined && typeof frame.text !== 'string') {
                 return fail('bad_request', 'The text of the input frame must be a string.');
             }
+            for (const field of ['images', 'files']) {
+                if (frame[field] === undefined) continue;
+                if (!Array.isArray(frame[field])) return fail('bad_request', `The ${field} must be a list of attachments.`);
+                for (const item of frame[field]) {
+                    const checked = validateAttachment(item);
+                    if (!checked.ok) return fail('bad_request', checked.message);
+                }
+            }
             return { ok: true, frame };
         }
         case 'approve': {

@@ -1912,7 +1912,17 @@ export function createServerAgent({
         const pushInput = (line) => {
             input.push({ role: 'user', content: [textPart(String(line ?? ''))] });
         };
+        const takeSteering = () => {
+            if (frame?.command === 'chat' || !Array.isArray(run?.queue)) return;
+            while (run.queue.length) {
+                const item = run.queue.shift();
+                const message = typeof item === 'string' ? { text: item } : item;
+                if (!message || typeof message !== 'object') continue;
+                input.push({ role: 'user', content: [textPart(String(message.text ?? '')), ...attachmentParts(message)] });
+            }
+        };
         for (let turn = 1; ; turn += 1) {
+            takeSteering();
             const next = typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
             if (next && next !== current) {
                 const previous = current;
@@ -1981,6 +1991,11 @@ export function createServerAgent({
             if (answer.text) text = answer.text;
             const calls = Array.isArray(answer.toolCalls) ? answer.toolCalls : [];
             if (!calls.length) {
+                if (frame?.command !== 'chat' && run?.queue?.length) {
+                    if (text) input.push({ role: 'assistant', content: [textPart(text)] });
+                    takeSteering();
+                    continue;
+                }
                 publish(run.id, { type: 'text.done', text });
                 publish(run.id, {
                     type: 'response.done',
@@ -2076,11 +2091,12 @@ export function createServerAgent({
         const input = [];
         for (;;) {
             const line = await hub.waitInput(run.id, signal);
-            if (typeof line !== 'string') return;
-            const trimmed = line.trim();
+            if (!line) return;
+            const message = typeof line === 'string' ? { text: line } : line;
+            const trimmed = String(message.text ?? '').trim();
             if (!trimmed) continue;
             if (/^\/(?:exit|quit|stop)$/i.test(trimmed)) return;
-            input.push({ role: 'user', content: [textPart(trimmed)] });
+            input.push({ role: 'user', content: [textPart(trimmed), ...attachmentParts(message)] });
             const answer = await complete(run, frame, { input, tools, system, signal, maxTurns, changes, state });
             if (answer.text) input.push({ role: 'assistant', content: [textPart(answer.text)] });
         }

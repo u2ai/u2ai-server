@@ -606,7 +606,7 @@ export const TOOL_SPECS = Object.freeze({
             + 'adds extra references; `--background transparent` cuts the background out), vectorize '
             + '(raster to SVG), svg (edit, polish, inspect or draw a vector document), decorate (a CSS rule '
             + 'or an SVG file), background / alpha (remove the background of a picture or build a real '
-            + 'alpha channel: `--subject "<object>"` keeps one object, `--out <file.png>`), crop (a box, or '
+            + 'alpha channel: `--subject "<object>"` keeps one object, `--out <file.png>`; add `--trim` to remove transparent margins for a tight asset, but preserve them when alignment matters), crop (a box, or '
             + '`--trim` cuts its padding off), trim (uniform or transparent edges), pad (extend the canvas), '
             + 'fit (a picture into a frame), resize (size), enhance (enlarge with the model, `--scale`), '
             + 'split (a grid of tiles), compare (a sheet and a difference map), filter (local: blur, sharpen, '
