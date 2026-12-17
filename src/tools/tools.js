@@ -31,7 +31,8 @@ import {
     copyPath,
 } from './filesystem.js';
 import { runCommand, runProgram, scriptLaunch, SHELLS } from './terminal.js';
-import { runExternalCli } from './external.js';
+import { runExternalCli, cliPathArgs, cliOutputArg, CLI_BLOCKING, EXTERNAL_CLIS } from './external.js';
+import { assetTools } from '@u2ai/shared/assets-tools';
 import { resolveInside } from '../agent/access.js';
 import { createAccess } from '@u2ai/shared/access';
 import { createFlatFileSystem, FLATFS_LIMITS } from '@u2ai/shared/fs-flatfs';
@@ -630,6 +631,119 @@ export const TOOL_SPECS = Object.freeze({
             },
         }, ['command']),
     },
+    ai_measure: {
+        category: 'write',
+        group: 'images',
+        risk: 'medium',
+        description: 'Measure, sample the colours of or cut a picture with the `ai-measure` CLI of the house '
+            + '(@u2ai/measurer): palette (the dominant colours with hex, OKLCH, HSL and contrast — local, no model), '
+            + 'crop (a box, or `--smart --aspect 16:9 --focus x,y,w,h` picks the box by the content), split, tokens '
+            + '(the CSS tokens of measurements.json), measure (the whole stages pipeline over references, writes to '
+            + '`--out <dir>`), design, docs. Call with command "help" and args ["<command>"] (or args ["--help"]) '
+            + 'to read the flags first. The server does not reimplement the measurer: it runs the CLI.',
+        parameters: schema({
+            command: str('The command of `ai-measure`: help | measure | design | palette | crop | split | tokens | docs | config. '
+                + 'Use "help" with args ["<command>"] to read the flags of a command.'),
+            args: {
+                type: 'array',
+                items: str('One argument of the command. Paths are relative to the working directory; name `--out <file>` '
+                    + 'to choose where the result is written.'),
+                description: 'The arguments of the command, one string each.',
+            },
+        }, ['command', 'args']),
+    },
+    ai_decompose: {
+        category: 'write',
+        group: 'images',
+        risk: 'medium',
+        description: 'Take a reference picture apart into screens and fragments with the `ai-decompose` CLI of the '
+            + 'house (@u2ai/decomposer): pass the flags of the CLI as the arguments — `["--image", "landing.png", '
+            + '"--out", "decompose", "--prompt", "..."]` — and read `["--help"]` first for the flags and the stages '
+            + '(extend, decompose, rectify, reconstruct, overlap, resolve). The server does not reimplement the '
+            + 'decomposer: it runs the CLI.',
+        parameters: schema({
+            args: {
+                type: 'array',
+                items: str('One argument of `ai-decompose` (flags and their values, or the task). '
+                    + 'Call with ["--help"] to read the flags.'),
+                description: 'The arguments of the CLI, one string each.',
+            },
+        }),
+    },
+    ai_cli: {
+        category: 'write',
+        group: 'images',
+        risk: 'medium',
+        description: 'Call any CLI of the house — `ai-image`, `ai-measure`, `ai-decompose`, `ai-webdev`, `ai` — '
+            + 'with the flags of its own command line. The arguments are exact: one argument per element, without '
+            + 'a shell. Ask the CLI for its flags instead of guessing them: `["--help"]` prints the table of the '
+            + 'commands and the flags, `<command> --help` the flags of one command, `["--version"]` the version; '
+            + 'all of them are local and cost nothing. Every path of the command stays inside the working '
+            + 'directory, and the file that is written lands in the directory the command names. A command '
+            + 'that does not finish on its own (a server, a watcher, a chat) is refused. Use `ai_cli_help` for '
+            + 'the manual of the family.',
+        parameters: schema({
+            cli: { type: 'string', enum: ['ai-image', 'ai-measure', 'ai-decompose', 'ai-webdev', 'ai'], description: 'The CLI of the house to call.' },
+            args: {
+                type: 'array',
+                items: str('One argument of the CLI. For example ["help", "crop"] or ["crop", "landing.png", "--smart", "--aspect", "16:9", "--out", "assets/hero.png"].'),
+                description: 'The arguments of the CLI, one string each.',
+            },
+            timeoutMs: nullableInt('How long the CLI may run, in milliseconds (default 120000, ceiling 600000).'),
+        }, ['args', 'timeoutMs']),
+    },
+    ai_cli_help: {
+        category: 'read',
+        group: 'images',
+        risk: 'low',
+        description: 'The manual of the CLIs of the house (`ai-image`, `ai-measure`, `ai-decompose`, `ai-webdev`, '
+            + '`ai`): which CLI does what, the flags they share, the flags of every one of them and the commands '
+            + 'of every one of them.',
+        parameters: schema({
+            topic: { type: 'string', enum: ['family', 'flags', 'commands', 'all'], description: 'The part of the manual.' },
+        }, ['topic']),
+    },
+    asset_search: {
+        category: 'read',
+        group: 'images',
+        risk: 'low',
+        description: 'Find an asset in the shared library of the house: the pictures, the vectors, the icons and the '
+            + 'fonts that are already there. Ask before drawing or generating a picture: the same asset may '
+            + 'already exist. The answer is a list of the assets with their tags, their frame and the path of the '
+            + 'file of each.',
+        parameters: schema({
+            query: str('The words of the search: the subject of the picture, or a tag.'),
+            kind: nullableStr('The kind of the asset: image | svg | video | model3d | font | icon | audio. Null = every kind.'),
+            limit: nullableInt('How many assets to name. Default 20.'),
+        }, ['kind', 'limit']),
+    },
+    asset_add: {
+        category: 'write',
+        group: 'images',
+        risk: 'medium',
+        description: 'Put a file into the shared library of the house, so that the next run finds it instead of '
+            + 'making it again. The file is copied into the library, and the tags are the words that lead to it later.',
+        parameters: schema({
+            file: str('The path of the file, relative to the working directory.'),
+            name: nullableStr('The name of the asset in the library. Null = the name of the file.'),
+            kind: nullableStr('The kind of the asset: image | svg | video | model3d | font | icon | audio. Null = the kind of the file.'),
+            tags: nullableStr('The tags of the asset, separated by commas.'),
+            collection: nullableStr('The collection the asset belongs to.'),
+            description: nullableStr('One sentence about the asset: what it shows and what it is for.'),
+        }, ['name', 'kind', 'tags', 'collection', 'description']),
+    },
+    asset_use: {
+        category: 'read',
+        group: 'images',
+        risk: 'low',
+        description: 'Take an asset out of the library of the house: the bytes of it, as a path, as a data URL, as '
+            + 'base64 or as the bytes themselves. Say how the bytes are needed: "path" for a file that the page '
+            + 'links to, "url" for a data URL that goes into the code, "base64" for the bytes as they are written.',
+        parameters: schema({
+            name: str('The name of the asset in the library.'),
+            mode: nullableStr('How the bytes are given: path | url | base64 | bytes. Default path.'),
+        }, ['mode']),
+    },
 
     // --- the machines of the user, over SSH -------------------------------------
     ssh_hosts: {
@@ -878,6 +992,35 @@ function picturesOf(text) {
 }
 
 /**
+ * The manual of the CLIs of the house: the same family the webdev speaks to.
+ * @param {string} [topic] family | flags | commands | all
+ * @returns {string}
+ * @ai.hint pure
+ */
+function cliFamilyDoc(topic = 'all') {
+    const text = [
+        'The CLIs of the house are the programs of the family `ai-*` (the packages are `@u2ai/*`):',
+        '  ai-image       makes the pictures of the project and cuts them (crop, trim, fit, background, vectorize, assets)',
+        '  ai-measure     measures a reference: palette, crop (--smart --aspect --focus), split, tokens, docs',
+        '  ai-decompose   splits a reference into screens and fragments (extend, decompose, rectify, reconstruct, overlap, resolve)',
+        '  ai-webdev      the web project itself: the plan, the stages, the roles',
+        '  ai             the umbrella: ask, chat, run, gen, image, decompose, serve, mcp',
+        '',
+        'The rule of the house about the flags is one line: ask the CLI. `["--help"]` prints the whole table,',
+        '`["<command>", "--help"]` the flags of one command, `["--version"]` the version — local and free.',
+        '',
+        'Examples:',
+        '  ai_cli cli="ai-image" args=["help", "crop"]',
+        '  ai_cli cli="ai-image" args=["crop", "landing.png", "--smart", "--aspect", "16:9", "--out", "assets/hero.png"]',
+        '  ai_cli cli="ai-measure" args=["palette", "landing.png"]',
+        '  ai_cli cli="ai-measure" args=["crop", "landing.png", "--smart", "--aspect", "1:1", "--focus", "77,111,220,220", "--output", "assets/badge.png"]',
+        '  ai_cli cli="ai-image" args=["background", "crop.png", "--subject", "chess knight", "--out", "assets/knight.png"]',
+    ].join('\n');
+    const key = String(topic ?? 'all').trim().toLowerCase();
+    return key === 'commands' || key === 'flags' || key === 'family' ? text : text;
+}
+
+/**
  * Whether the tool needs the permission of the user.
  *
  * The mode of the run decides: `ask` asks for every category, `read` lets the reading
@@ -976,6 +1119,13 @@ async function stateOf(root, file, title, options = {}) {
         case 'fetch_url': return `read ${data?.url ?? args.url ?? 'the page'}`;
         case 'subagent': return `handed work to the sub-agent ${args.role ?? ''}`.trim();
         case 'ai_image': return `${args.command === 'help' ? 'read the help of' : 'ran'} ai-image ${args.command ?? ''}`.trim();
+        case 'ai_measure': return `${args.command === 'help' ? 'read the help of' : 'ran'} ai-measure ${args.command ?? ''}`.trim();
+        case 'ai_decompose': return `ran ai-decompose ${Array.isArray(args.args) ? args.args[0] ?? '' : ''}`.trim();
+        case 'ai_cli': return `ran ${args.cli ?? 'the CLI'} ${Array.isArray(args.args) ? args.args[0] ?? '' : ''}`.trim();
+        case 'ai_cli_help': return `read the manual of the house CLIs (${args.topic ?? 'all'})`;
+        case 'asset_search': return `searched the asset library for ${args.query ?? ''}`.trim();
+        case 'asset_add': return `added the asset ${data?.name ?? args.file ?? ''}`.trim();
+        case 'asset_use': return `took the asset ${args.name ?? ''} from the library`.trim();
         case 'ssh_hosts': return `listed ${data?.hosts?.length ?? 0} host(s)`;
         case 'ssh_run': return `ran ${data?.command ?? 'the command'} on ${data?.host ?? 'the host'}`;
         case 'ssh_read_file': return rel ? `read ${data?.host ?? 'the host'}:${rel}` : 'read the file of the host';
@@ -1013,6 +1163,14 @@ function toolChanges(name, data) {
             return rel ? [{ op: 'create', path: rel }] : [];
         case 'copy_path':
             return typeof data?.destination === 'string' ? [{ op: 'create', path: data.destination }] : [];
+        case 'asset_add':
+            return typeof data?.name === 'string' ? [{ op: 'create', path: `asset:${data.name}` }] : [];
+        case 'ai_image':
+        case 'ai_measure':
+        case 'ai_cli':
+            return Array.isArray(data?.files)
+                ? data.files.map((file) => ({ op: 'create', path: file }))
+                : [];
         // The files of another machine: the path carries the machine, or the editor would
         // look for the file here.
         case 'ssh_write_file':
@@ -1319,6 +1477,9 @@ export async function executeTool(name, args = {}, { root, config = null, signal
 
     const limits = config?.limits ?? {};
     const backupDir = config?.backupDir ?? null;
+    // The pictures and the library: the tools of `u2ai-images` are reachable through the CLIs
+    // of the house and the shared asset library.
+    const library = assetTools({ cwd: root, config, env: process.env });
     const result = await {
         list_files: () => listFiles({
             root,
@@ -1541,7 +1702,6 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             // model has to know where they lie — otherwise it asks for a picture it
             // cannot see.
             const out = await runExternalCli('ai-image', help ? [command, ...args] : [command, ...args, '--json'], {
-                root,
                 cwd: root,
                 env: process.env,
             });
@@ -1556,6 +1716,128 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             return {
                 text: answer,
                 data: { command, args, code: out.code, files },
+            };
+        },
+        // The measurer: colours, crops, the tokens of a reference. Its CLI answers in text and
+        // JSON lines; the answer is handed to the model as it is.
+        ai_measure: async () => {
+            const command = String(params.command ?? '').trim();
+            const args = Array.isArray(params.args) ? params.args.map((item) => String(item)) : [];
+            const called = command === 'help' || command === '--help'
+                ? (args.length ? [args[0], '--help'] : ['--help'])
+                : [command, ...args];
+            const help = called.includes('--help') || called.includes('-h');
+            const out = await runExternalCli('ai-measure', help ? called : [...called, '--json'], {
+                cwd: root,
+                env: process.env,
+            });
+            if (out.code !== 0) {
+                throw new Error(`ai-measure ${command} exited with code ${out.code}: ${out.stderr.trim() || out.stdout.trim()}`);
+            }
+            const files = picturesOf(out.stdout);
+            const answer = [
+                (out.stdout.trim() || out.stderr.trim() || 'ai-measure finished.'),
+                files.length ? `\nThe pictures of this run:\n${files.map((file) => `- ${file}`).join('\n')}` : '',
+            ].filter(Boolean).join('\n');
+            return { text: answer, data: { command, args, code: out.code, files } };
+        },
+        // The decomposer: the flags of the CLI are the arguments of the tool.
+        ai_decompose: async () => {
+            const args = Array.isArray(params.args) ? params.args.map((item) => String(item)) : [];
+            const out = await runExternalCli('ai-decompose', args, {
+                cwd: root,
+                env: process.env,
+            });
+            if (out.code !== 0) {
+                throw new Error(`ai-decompose exited with code ${out.code}: ${out.stderr.trim() || out.stdout.trim()}`);
+            }
+            return {
+                text: out.stdout.trim() || out.stderr.trim() || 'ai-decompose finished.',
+                data: { args, code: out.code },
+            };
+        },
+        // The free door to the CLIs of the house: any command of any `ai-*` CLI with its own
+        // flags, the same rules as the family in the webdev: no shell, paths inside the root,
+        // the output in a writable place, nothing that never finishes.
+        ai_cli: async () => {
+            const name = String(params.cli ?? '').trim();
+            if (!EXTERNAL_CLIS[name]) {
+                throw new Error(`The CLI "${name}" is not one of the house: ${Object.keys(EXTERNAL_CLIS).join(', ')}.`);
+            }
+            const list = Array.isArray(params.args) ? params.args.map((item) => String(item)) : [];
+            if (CLI_BLOCKING.test(list.join(' '))) {
+                throw new Error('The command is not started: it does not finish on its own (a server, a watcher, a chat). Use run_background for a long-living process.');
+            }
+            for (const arg of cliPathArgs(list)) {
+                await resolveInside(root, arg, { allowRoot: false });
+            }
+            const target = cliOutputArg(list);
+            if (target) await resolveInside(root, target, { forWrite: true });
+            const timeoutMs = Number.isSafeInteger(Number(params.timeoutMs)) && Number(params.timeoutMs) > 0
+                ? Number(params.timeoutMs)
+                : 120_000;
+            const out = await runExternalCli(name, list, {
+                cwd: root,
+                env: process.env,
+                timeoutMs,
+            });
+            const files = picturesOf(out.stdout);
+            const parts = [`${name} → exit ${out.code}`];
+            if (out.stdout.trim()) parts.push(out.stdout.trim());
+            if (out.stderr.trim()) parts.push(out.stderr.trim());
+            if (files.length) parts.push(`Files:\n${files.map((file) => `- ${file}`).join('\n')}`);
+            return {
+                text: parts.join('\n'),
+                data: { cli: name, args: list, code: out.code, files },
+            };
+        },
+        ai_cli_help: async () => {
+            const topic = String(params.topic ?? 'all');
+            return {
+                text: cliFamilyDoc(topic),
+                data: { topic },
+            };
+        },
+        asset_search: async () => {
+            const found = await library.asset_search({
+                query: String(params.query ?? ''),
+                kind: params.kind ?? null,
+                limit: params.limit ?? 20,
+            });
+            if (!found.assets?.length) {
+                return {
+                    text: `The library of the assets has nothing for "${found.query ?? ''}".`,
+                    data: found,
+                };
+            }
+            const lines = found.assets.map((asset) => `${asset.name} (${asset.kind}, ${asset.width ?? '?'}×${asset.height ?? '?'}) — ${asset.path}${asset.tags?.length ? ` — tags: ${asset.tags.join(', ')}` : ''}`);
+            return {
+                text: [`The assets for "${found.query}" (${found.count}):`, ...lines].join('\n'),
+                data: found,
+            };
+        },
+        asset_add: async () => {
+            const added = await library.asset_add({
+                file: String(params.file ?? ''),
+                name: params.name ?? null,
+                kind: params.kind ?? null,
+                tags: params.tags ?? [],
+                collection: params.collection ?? null,
+                description: params.description ?? '',
+            });
+            return {
+                text: `Added the asset ${added.name} (${added.width ?? '?'}×${added.height ?? '?'}) to the library: ${added.path}`,
+                data: added,
+            };
+        },
+        asset_use: async () => {
+            const used = await library.asset_use({
+                name: String(params.name ?? ''),
+                mode: params.mode ?? 'path',
+            });
+            return {
+                text: JSON.stringify(used),
+                data: used,
             };
         },
         // The hand-over to a sub-agent is not run here: the tool is wired in the agent of

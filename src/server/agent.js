@@ -249,7 +249,7 @@ const RUN_INSTRUCTIONS = [
     // The pictures of the house: the model tends to draw icons and illustrations by hand
     // or to guess the flags of the CLI. The CLI is the tool of the house and its help is
     // one call away.
-    'For pictures, icons and illustrations use the `ai_image` tool (the `ai-image` CLI of the house): read the help of the command first (`ai_image` with command `help` and args `["<command>"]`), write the result with `--out <file>`, and look at it with `view_image`. Do not draw raster pictures by hand.',
+    'For pictures, icons and illustrations use the `ai_image` tool (the `ai-image` CLI of the house) or the free door `ai_cli` (any `ai-*` CLI: `ai-image`, `ai-measure`, `ai-decompose`, `ai-webdev`, `ai`): read the help of the command first (`ai_image` with command `help` and args `["<command>"]`, or `ai_cli` with `["--help"]` / `["<command>", "--help"]`), write the result with `--out <file>`, and look at it with `view_image`. Use `ai_measure` for the palette, the smart crop (`crop --smart --aspect 16:9 --focus x,y,w,h`) and the tokens of a reference, and the shared library (`asset_search`, `asset_add`, `asset_use`) before drawing a picture that may already exist. Do not draw raster pictures by hand.',
     // The memory first: the project was worked on before, and what was decided there is
     // not to be decided again.
     'Before you plan and before you decide, ask the memory of the project (`call_ai_memory` with `memory_query`): a decision that was already made is not yours to make again.',
@@ -301,7 +301,7 @@ const READ_ONLY_BARE = new Set([
     'list_files', 'read_file', 'search_files', 'scan_workspace', 'collect_context', 'read_skill',
     'web_guidance', 'web_rules', 'web_check', 'skills_search', 'subagent', 'suggest', 'view_image',
     'call_ai_memory', 'web_search', 'fetch_url', 'ssh_hosts', 'ssh_list_files', 'ssh_search_files',
-    'screenshot', 'browser_open',
+    'screenshot', 'browser_open', 'ai_cli_help', 'asset_search', 'asset_use',
 ]);
 
 /**
@@ -1604,6 +1604,14 @@ export function createServerAgent({
         const handOver = tools.some((tool) => tool?.name === 'subagent') ? subagentNote(SERVER_SUBAGENT_NAMES) : '';
         // The memory of the project: the decisions that were already made.
         const memory = tools.some((tool) => tool?.name === 'call_ai_memory') ? memoryNote() : '';
+        // The pictures of the house: the model must know the CLI is there and that its
+        // help is one call away — without the note the model guesses the flags and fails.
+        const pictures = tools.some((tool) => tool?.name === 'ai_image')
+            ? 'The `ai_image` tool runs the `ai-image` CLI of the house. Read the help of a command before using it: call `ai_image` with command `help` and args `["<command>"]` (for example `["background"]`, `["crop"]`). Name the output with `--out <file>`.'
+            : '';
+        const cliNote = tools.some((tool) => tool?.name === 'ai_cli')
+            ? 'The `ai_cli` tool is the free door to every CLI of the house (`ai-image`, `ai-measure`, `ai-decompose`, `ai-webdev`, `ai`) with its own flags; `ai_cli_help` is the manual. The `ai_measure` tool measures a reference (palette, `crop --smart --aspect 16:9 --focus x,y,w,h`, split, tokens); the `asset_*` tools reach the shared library of the house.'
+            : '';
         const gateNote = state.gate.gated ? WRITE_GATE_NOTE : '';
         const system = [
             typeof request.instructions === 'string' && request.instructions.trim()
@@ -1614,6 +1622,8 @@ export function createServerAgent({
             skillCatalogue,
             memory,
             handOver,
+            pictures,
+            cliNote,
         ].filter(Boolean).join('\n\n');
         const maxTurns = Number.isSafeInteger(request.maxTurns) && request.maxTurns > 0
             ? request.maxTurns
@@ -2158,13 +2168,16 @@ export function createServerAgent({
         // The pictures of the house: the model must know the CLI is there and that its
         // help is one call away — without the note the model guesses the flags and fails.
         const pictures = ownNames.includes('ai_image')
-            ? 'The `ai_image` tool runs the `ai-image` CLI of the house. Read the help of a command before using it: call `ai_image` with command `help` and args `["<command>"]` (for example `["background"]`, `["generate"]`, `["vectorize"]`, `["assets"]`). Name the output with `--out <file>`; a cut-out with transparency is `background <file> --subject "<object>" --out <file.png>`, a vector trace is `vectorize <file> --out <file.svg>`, a new picture is `generate "<prompt>" --out <file>`. After a picture is made, look at it with `view_image`.'
+            ? 'The `ai_image` tool runs the `ai-image` CLI of the house. Read the help of a command before using it: call `ai_image` with command `help` and args `["<command>"]` (for example `["background"]`, `["generate"]`, `["crop"]`, `["assets"]`). Name the output with `--out <file>`; a cut-out with transparency is `background <file> --subject "<object>" --out <file.png>`, a vector trace is `vectorize <file> --out <file.svg>`, a new picture is `generate "<prompt>" --out <file>`. After a picture is made, look at it with `view_image`.'
+            : '';
+        const cliNote = ownNames.includes('ai_cli')
+            ? 'The `ai_cli` tool is the free door to every CLI of the house (`ai-image`, `ai-measure`, `ai-decompose`, `ai-webdev`, `ai`) with its own flags; `ai_cli_help` is the manual. The `ai_measure` tool measures a reference (palette, `crop --smart --aspect 16:9 --focus x,y,w,h`, split, tokens); the `asset_*` tools reach the shared library of the house. A crop keeps the details of the main element: name its box with `--focus "x,y,w,h"`.'
             : '';
         // The external servers of MCP: the model is told what their tools are, and only when
         // they are really there — a note about a tool that is not published is a lie.
         const mcpNote = mcpNoteOf(mcpTools);
         const gateNote = state.gate.gated ? WRITE_GATE_NOTE : '';
-        const system = [baseSystem, gateNote, skillCatalogue, memory, handOver, mcpNote, pictures].filter(Boolean).join('\n\n');
+        const system = [baseSystem, gateNote, skillCatalogue, memory, handOver, mcpNote, pictures, cliNote].filter(Boolean).join('\n\n');
         let webNote = '';
         const maxTurns = Number.isSafeInteger(frame?.maxTurns) && frame.maxTurns > 0
             ? frame.maxTurns
