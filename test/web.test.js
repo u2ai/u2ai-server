@@ -452,6 +452,6 @@ test('the run of the server carries the web note and the guidance catalogue', as
     for (const name of ['web_rules', 'web_guidance', 'web_check', 'write_ready']) {
         assert.ok(names.includes(name), `the tool ${name} is offered`);
     }
-    // The writing tools wait for the gate: `web_setup` is an action.
-    assert.ok(!names.includes('web_setup'), 'the action tool waits for the write gate');
+    // The action is discoverable, while execution remains guarded by the write gate.
+    assert.ok(names.includes('web_setup'));
 });

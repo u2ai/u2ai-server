@@ -290,7 +290,7 @@ test('the gate holds the writing tools until write_ready, then opens them for th
     const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-gate-turn-'));
     try {
         const client = fakeClient([
-            // The inspection turn: only reads and the gate are offered.
+            // The inspection turn: actions are advertised, but still guarded.
             withCalls('', [{ name: 'read_file', arguments: { path: 'a.txt' } }]),
             // The model calls a write before the gate: it is not run.
             withCalls('', [{ name: 'write_file', arguments: { path: 'a.txt', content: 'no' } }]),
@@ -316,16 +316,17 @@ test('the gate holds the writing tools until write_ready, then opens them for th
             { type: 'start', command: 'run', prompt: 'change the file', cwd: dir },
         );
         const namesOf = (call) => (call.tools ?? []).map((tool) => tool.name);
-        // Turn 1: no writing tools, the gate is there.
+        // Turn 1: the model can discover the tools, but cannot execute actions yet.
         assert.ok(namesOf(client.calls[0]).includes('write_ready'));
-        assert.ok(!namesOf(client.calls[0]).includes('write_file'));
-        assert.ok(!namesOf(client.calls[0]).includes('run_command'));
+        assert.ok(namesOf(client.calls[0]).includes('write_file'));
+        assert.ok(namesOf(client.calls[0]).includes('run_command'));
+        assert.ok(namesOf(client.calls[0]).includes('ai_image'));
         // Turn 2: still closed — the write call is refused with the gate message.
-        assert.ok(!namesOf(client.calls[1]).includes('write_file'));
+        assert.ok(namesOf(client.calls[1]).includes('write_file'));
         const refused = client.calls[2].input.filter((item) => item.type === 'function_call_output').at(-1);
         assert.match(refused.output, /write gate is closed/);
         // Turn 3: still the closed catalog, the gate is handled by the agent itself.
-        assert.ok(!namesOf(client.calls[2]).includes('write_file'));
+        assert.ok(namesOf(client.calls[2]).includes('write_file'));
         const gateOut = client.calls[3].input.filter((item) => item.type === 'function_call_output').at(-1);
         assert.match(gateOut.output, /Write-ready\. The writing tools are open/);
         // Turn 4: the tools are open; the craft and the purpose arrived with this turn.

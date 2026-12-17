@@ -977,7 +977,9 @@ export function createServerAgent({
             // back requests — each one asks the model for the text of one file.
             return listed([...tools.filter((tool) => !WRITE_READY_NAMES.includes(String(tool?.name ?? ''))), gateSpec]);
         }
-        return listed([...tools.filter((tool) => !isActionTool(tool)), gateSpec]);
+        // Advertising the tools is not permission to run them: runTool enforces the gate.
+        // Hiding them made the model conclude that image and terminal tools did not exist.
+        return listed([...tools.filter((tool) => !WRITE_READY_NAMES.includes(String(tool?.name ?? ''))), gateSpec]);
     };
 
     /**
