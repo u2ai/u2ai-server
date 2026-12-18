@@ -73,6 +73,7 @@ export const defaults = {
       { model: 'openai/gpt-6-luna' },
       { model: 'anthropic/claude-haiku-5.5', maxContext: 100_000 },
       { model: 'google/gemini-3.8-flash' },
+      { model: 'google/gemini-helium' },
       { model: 'minimax/minimax-m3.1-flash' },
       { model: 'z-ai/glm-5.3-flashx' },
       { model: 'deepseek/deepseek-v4.1-flash' },
@@ -125,6 +126,7 @@ export const defaults = {
   fallback: {
     enabled: true,
     models: {
+      'google/gemini-helium': ['google/gemini-4-hydrogen'],
       'google/gemini-4-hydrogen': ['moonshotai/kimi-k3.1-pro', 'moonshotai/kimi-k3', 'openai/gpt-5.1'],
       'minimax/minimax-m3.1-flash': ['moonshotai/kimi-k3.1-pro', 'moonshotai/kimi-k3', 'openai/gpt-5.1'],
       '*': ['moonshotai/kimi-k3.1-pro', 'moonshotai/kimi-k3', 'openai/gpt-5.1'],
