@@ -1093,17 +1093,24 @@ export function createServerAgent({
                 // holds the tool of the file system (the bus with a client), the editor
                 // writes through the VSCode API; otherwise the server writes the file.
                 write: async (rel, content) => {
+                    // Back requests cannot safely compare-and-swap open editor buffers.
+                    // Never overwrite an existing file through this path.
+                    if (previous || await stat((await resolveInside(base, rel, { allowRoot: false })).abs).then(() => true).catch((error) => {
+                        if (error?.code === 'ENOENT') return false;
+                        throw error;
+                    })) {
+                        throw new Error('Back requests cannot overwrite existing files safely. Read the current file and use a targeted edit instead.');
+                    }
                     // **The file system of the editor first.** In a session of the protocol
                     // with the file system of the client, the editor writes through its own
                     // API (the unsaved buffers and the undo of the editor stay in the game).
                     if (typeof state.writer === 'function') {
-                        await state.writer(rel, content);
-                        return `wrote ${rel}`;
+                        throw new Error('Back-request creation is unavailable for this editor; use its file tools instead.');
                     }
                     // On the bus the editor holds `write_file` (the editor claimed it), so
                     // the call goes to the editor through the VSCode API; with no holder
                     // the server writes the file itself with its own gate.
-                    const answer = await hub.runTool(run.id, 'write_file', { path: rel, content }, {
+                    const answer = await hub.runTool(run.id, 'write_file', { path: rel, content, overwrite: false }, {
                         root: base,
                         config,
                         signal,

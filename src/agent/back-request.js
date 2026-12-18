@@ -71,7 +71,7 @@ export const WRITE_READY_SPEC = Object.freeze({
     description: 'WRITE GATE — not delegation. Call this exact tool name (alias `ready_write`) after the inspection to unlock your own file-writing and action tools on the next turn. It writes no files by itself and starts no other agent. '
         + 'You may name `outputTokens`: how many output tokens the write is expected to take — it sizes the budget of the write. '
         + 'You may name `purpose`: what this write is for, in your own words ("a dialog that pairs a device", "a card grid of the home screen") — the run brings the standards of that purpose with the write. '
-        + 'You may name `path` and `prompt` together: the run then asks the model for the whole text of that file in a narrow request without tools and writes it to the disk for you — the text never passes through your context. That is the cheapest way to write a file and it is what you should do by default. '
+        + 'You may name `path` and `prompt` together to create a new file in a narrow request. Existing files are not overwritten through this path: read them and use a targeted edit instead. '
         + 'Name `how: "patch"` with the optional `from` and `to` lines when the file already exists and only a part of it changes: the model answers with the changed lines only and the server applies them.',
     parameters: {
         type: 'object',
@@ -124,7 +124,7 @@ export const WRITE_GATE_NOTE = [
 export const WRITE_CRAFT = [
     '## How to write',
     '- **The files are yours to write.** Writing, patching and formatting the ordinary files of the project is the work you were given: do it, do not ask for permission.',
-    '- **The cheapest write is a back request.** Call `write_ready` (alias `ready_write`) with `path` and `prompt` — the server asks the model for the text of that file in a narrow request and writes it to the disk; the file text never passes through your context. Pass `purpose` (what the file is for) and `outputTokens` (an honest estimate of its size). When the file already exists and only a part changes, pass `how: "patch"` with `from`/`to` (or they are picked automatically) — the model answers with the changed lines only.',
+    '- **Back requests create new files only.** For existing files, read their current contents and use a targeted edit; never replace the file with a fragment.',
     '- **Write the remaining files in one turn.** Several `write_file` / `replace_in_file` calls in one turn are allowed and cheaper than one turn per file.',
     '- **The file is finished.** No placeholder, no "the rest is left as an exercise", no empty function that only repeats its comment, no TODO. A file that cannot be finished is not written: say in the report what is missing.',
     '- **Change only what has to change.** Never rewrite a whole file to change one line: use `replace_in_file`, or a back request with `how: "patch"` and the lines of the place.',
@@ -566,6 +566,7 @@ export async function runBackRequest({
             // A narrow file-writing request needs file content, not the gateway's
             // nonstandard reasoning-text field, which strict providers may reject.
             includeReasoning: false,
+            structuredOutputs: false,
             maxOutputTokens: Number.isSafeInteger(budget) && budget > 0
                 ? budget
                 : writeBudgetFor(model, config, null, estimate),
@@ -590,7 +591,21 @@ export async function runBackRequest({
         const error = parsed.refusal ? `The model refused: ${parsed.refusal}` : 'The model answered with no text of the file.';
         return failed(error, '', current);
     }
-    const hunks = patch ? hunksOf(content, { from: region?.from ?? 1, to: region?.to ?? 1 }) : null;
+    if (patch && !/^@@\s*\d+\s*-\s*\d+\s*@@\s*$/m.test(content)) {
+        return failed('The patch has no explicit line ranges; the file was not changed. Use a targeted replacement after reading the file.', '', current);
+    }
+    const hunks = patch ? hunksOf(content) : null;
+    if (hunks) {
+        const ordered = [...hunks].sort((a, b) => a.from - b.from);
+        for (let i = 0; i < ordered.length; i++) {
+            const h = ordered[i];
+            if (!Number.isSafeInteger(h.from) || !Number.isSafeInteger(h.to)
+                || h.from < region.from || h.to > region.to || h.from > h.to
+                || (i > 0 && h.from <= ordered[i - 1].to)) {
+                return failed('The patch has invalid, overlapping or unseen line ranges; the file was not changed.', '', current);
+            }
+        }
+    }
     const edits = hunks ? hunks.map((hunk) => ({ startLine: hunk.from, endLine: hunk.to, text: hunk.text })) : null;
     const text = patch ? applyHunks(current, hunks) : content;
     if (typeof write !== 'function') {

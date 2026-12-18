@@ -139,6 +139,7 @@ test('an empty back response retries with streaming before writing', async () =>
     assert.equal(written, 'const value = 1;');
     assert.deepEqual(client.calls.map((call) => call.stream), [false, true]);
     assert.ok(client.calls.every((call) => call.includeReasoning === false));
+    assert.ok(client.calls.every((call) => call.structuredOutputs === false));
 });
 
 test('an incomplete back response never writes partial content', async () => {
@@ -262,7 +263,7 @@ test('a back request that cannot write keeps the old file and answers why', asyn
     const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-back-fail-'));
     try {
         await writeFile(path.join(dir, 'a.txt'), 'old text\n', 'utf8');
-        const client = fakeClient([answerOf('new text\n')]);
+        const client = fakeClient([answerOf('@@ 1-1 @@\nnew text')]);
         const result = await runBackRequest({
             client,
             path: 'a.txt',
@@ -291,6 +292,16 @@ test('a back request that cannot write keeps the old file and answers why', asyn
         assert.match(silent.state, /1\| old text/);
     } finally {
         await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('back patches reject unmarked, invalid and overlapping ranges without calling writer', async () => {
+    const current = 'one\ntwo\nthree\n';
+    for (const text of ['one line', '@@ 1-999 @@\nshort', '@@ 2-2 @@\nx\n@@ 2-3 @@\ny', '@@ 3-2 @@\nx']) {
+        let writes = 0;
+        const result = await runBackRequest({ client: fakeClient([answerOf(text)]), path: 'x.txt', prompt: 'edit', current, write: async () => { writes++; } });
+        assert.equal(result.ok, false, text);
+        assert.equal(writes, 0);
     }
 });
 
