@@ -2291,7 +2291,7 @@ export function createServerAgent({
                 // continues from the point where it stopped — with the conversation
                 // that is already there.
                 const work = async () => {
-                    await complete(run, frame, {
+                    return await complete(run, frame, {
                         input,
                         tools,
                         system: runSystem,
@@ -2304,10 +2304,13 @@ export function createServerAgent({
                 run.resume = async () => {
                     const resumeSignal = signalOf();
                     try {
-                        await work();
+                        const outcome = await work();
                         if (resumeSignal?.aborted || run.controller?.signal !== resumeSignal) return;
-                        status = 'completed';
-                        hub.finish(run.id, 'completed', 0);
+                        status = outcome.limitReached ? 'incomplete' : 'completed';
+                        await sign(run, frame, changes, status, command);
+                        await keepLog(run, frame, status);
+                        hub.finish(run.id, status, outcome.limitReached ? 1 : 0);
+                        logs.forget(run.id);
                     } catch (error) {
                         if (resumeSignal?.aborted || run.controller?.signal !== resumeSignal) {
                             return;
@@ -2316,9 +2319,10 @@ export function createServerAgent({
                         hub.finish(run.id, 'failed', 1);
                     }
                 };
-                await work();
+                const outcome = await work();
+                status = outcome.limitReached ? 'incomplete' : 'completed';
             }
-            status = 'completed';
+            if (command === 'chat') status = 'completed';
         } catch (error) {
             if (signal?.aborted) {
                 status = 'cancelled';
@@ -2344,10 +2348,12 @@ export function createServerAgent({
                 hub.finish(run.id, 'completed', 0);
             } else if (status === 'cancelled') {
                 hub.finish(run.id, 'cancelled', 130);
+            } else if (status === 'incomplete') {
+                hub.finish(run.id, 'incomplete', 1);
             } else {
                 hub.finish(run.id, 'failed', 1);
             }
-            if (status === 'completed' || status === 'failed') {
+            if (status === 'completed' || status === 'failed' || status === 'incomplete') {
                 logs.forget(run.id);
             }
         }

@@ -360,6 +360,17 @@ test('a failure of the model is an event, not a crash', async () => {
     assert.equal(hub.finished[0].status, 'failed');
 });
 
+test('a run that exhausts its turn limit is incomplete, not completed', async () => {
+    const hub = fakeHub();
+    const client = fakeClient([rawWithCalls('', [{ name: 'read_file', arguments: { path: 'a.txt' } }])]);
+    const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const { run, frame } = runOf({ command: 'run', prompt: 'do work', maxTurns: 1 });
+    await agent.start(run, frame);
+    assert.equal(hub.finished.at(-1).status, 'incomplete');
+    const log = await readFile(path.join(ROOT, '.ai', 'logs', run.id, 'answer.md'), 'utf8');
+    assert.match(log, /статус: incomplete/);
+});
+
 test('a disconnected invocation does not finish a waiting or resumed run', async () => {
     for (const resumed of [false, true]) {
         const hub = fakeHub();
