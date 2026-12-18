@@ -1373,9 +1373,9 @@ export function attachCompletionSocket(connection, { onComplete } = {}) {
         if (id) stop(id);
         const controller = new AbortController();
         if (id) pending.set(id, controller);
-        void Promise.resolve(onComplete(frame, { signal: controller.signal }))
+        void Promise.resolve().then(() => onComplete(frame, { signal: controller.signal }))
             .then((result) => {
-                if (id) pending.delete(id);
+                if (id && pending.get(id) === controller) pending.delete(id);
                 if (controller.signal.aborted) return;
                 send({
                     type: 'completion',
@@ -1384,7 +1384,7 @@ export function attachCompletionSocket(connection, { onComplete } = {}) {
                 });
             })
             .catch((error) => {
-                if (id) pending.delete(id);
+                if (id && pending.get(id) === controller) pending.delete(id);
                 if (controller.signal.aborted) return;
                 refuse('completion_failed', error?.message ?? 'The completion failed.');
             });

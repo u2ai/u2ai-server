@@ -26,7 +26,47 @@ import {
   resetCompletionCache,
 } from '../src/agent/autocomplete.js';
 import { startServe } from '../src/server/serve.js';
+import { attachCompletionSocket } from '../src/server/u2ai.js';
+import { EventEmitter } from 'node:events';
 import { COMPLETION_WINDOWS, MAX_COMPLETION_CONTEXT_BYTES, MAX_COMPLETION_FRAME_BYTES } from '../src/shared/protocol.js';
+
+test('completion socket contains synchronous failures and keeps serving', async () => {
+  const socket = new EventEmitter();
+  const sent = [];
+  socket.send = (message) => sent.push(JSON.parse(message));
+  let calls = 0;
+  attachCompletionSocket(socket, { onComplete() {
+    if (++calls === 1) throw new Error('completion failed synchronously');
+    return { text: 'ok' };
+  } });
+  const frame = { type: 'complete', id: 'one', content: 'x', cursor: { line: 0, character: 1 }, language: 'js' };
+  socket.emit('message', JSON.stringify(frame));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent[0].type, 'error');
+  assert.equal(sent[0].id, 'one');
+  socket.emit('message', JSON.stringify({ ...frame, id: 'two' }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent[1].text, 'ok');
+});
+
+test('an old completion cannot erase a newer request with the same id', async () => {
+  const socket = new EventEmitter();
+  socket.send = () => {};
+  const requests = [];
+  attachCompletionSocket(socket, { onComplete(frame, { signal }) {
+    return new Promise((resolve) => requests.push({ resolve, signal }));
+  } });
+  const frame = { type: 'complete', id: 'same', content: 'x', cursor: { line: 0, character: 1 }, language: 'js' };
+  socket.emit('message', JSON.stringify(frame));
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.emit('message', JSON.stringify(frame));
+  await new Promise((resolve) => setImmediate(resolve));
+  requests[0].resolve({ text: 'old' });
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.emit('message', JSON.stringify({ type: 'cancel', id: 'same' }));
+  assert.equal(requests[1].signal.aborted, true);
+  requests[1].resolve({ text: 'new' });
+});
 
 /**
  * A fresh home directory for one test.
