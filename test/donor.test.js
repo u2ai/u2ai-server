@@ -106,3 +106,57 @@ test('a wrong direction is refused, and so is a file that is not there', async (
     await assert.rejects(() => transferBetween({ access, direction: 'sideways', storePath: 'a', remotePath: 'b', root }), /direction/);
     await assert.rejects(() => transferBetween({ access, direction: 'upload', store: 'local', storePath: 'nope.txt', remotePath: 'b', root }), /ENOENT|not found|outside/i);
 });
+
+test('a tree of the project is uploaded file by file into a remote directory', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-donor-'));
+    const access = fakeRemote(path.join(root, 'remote'));
+    await mkdir(path.join(root, 'dist', 'assets'), { recursive: true });
+    await writeFile(path.join(root, 'dist', 'index.html'), '<h1>ok</h1>', 'utf8');
+    await writeFile(path.join(root, 'dist', 'assets', 'app.js'), 'console.log(1)', 'utf8');
+
+    // A directory needs recursive=true; without it the file path stays the single-file path.
+    await assert.rejects(
+        () => transferBetween({ access, direction: 'upload', store: 'local', storePath: 'dist', remotePath: 'site', root }),
+        /directory.*recursive=true/,
+    );
+    const up = await transferBetween({ access, direction: 'upload', store: 'local', storePath: 'dist', remotePath: 'site', root, recursive: true });
+    assert.equal(up.data.recursive, true);
+    assert.equal(up.data.files, 2);
+    assert.equal(up.data.directories, 1);
+    assert.equal((await access.fs.readText('site/index.html')).text, '<h1>ok</h1>');
+    assert.equal((await access.fs.readText('site/assets/app.js')).text, 'console.log(1)');
+    // The limits of a tree are checked before the transfer.
+    await assert.rejects(
+        () => transferBetween({ access, direction: 'upload', store: 'local', storePath: 'dist', remotePath: 'other', root, recursive: true, maxFiles: 1 }),
+        /more than 1 entries/,
+    );
+    // A secret inside a tree refuses the whole transfer.
+    await writeFile(path.join(root, 'dist', '.env'), 'SECRET=1', 'utf8');
+    await assert.rejects(
+        () => transferBetween({ access, direction: 'upload', store: 'local', storePath: 'dist', remotePath: 'site', root, recursive: true }),
+        /secret/i,
+    );
+});
+
+test('a tree of the remote machine is downloaded file by file into the project', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-donor-'));
+    const access = fakeRemote(path.join(root, 'remote'));
+    await access.fs.writeText('release/index.html', '<h1>remote</h1>');
+    await access.fs.writeText('release/assets/app.js', 'export {}');
+
+    await assert.rejects(
+        () => transferBetween({ access, direction: 'download', store: 'local', storePath: 'backup', remotePath: 'release', root }),
+        /directory.*recursive=true/,
+    );
+    const down = await transferBetween({ access, direction: 'download', store: 'local', storePath: 'backup', remotePath: 'release', root, recursive: true });
+    assert.equal(down.data.recursive, true);
+    assert.equal(down.data.files, 2);
+    assert.equal(down.data.directories, 1);
+    assert.equal(await readFile(path.join(root, 'backup', 'index.html'), 'utf8'), '<h1>remote</h1>');
+    assert.equal(await readFile(path.join(root, 'backup', 'assets', 'app.js'), 'utf8'), 'export {}');
+    // A tree is only downloaded into the local store.
+    await assert.rejects(
+        () => transferBetween({ access, direction: 'download', store: 'ram', storePath: '/store/backup', remotePath: 'release', root, recursive: true }),
+        /local store/,
+    );
+});

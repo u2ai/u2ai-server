@@ -12,7 +12,9 @@
  *   - **the hosts** — the entries of `remotes` in `~/.ai-serve/config.json` and the hosts
  *     of `~/.ssh/config` the user already has. A host named in the configuration wins;
  *   - **the root of a host** — the directory the tools may not leave. It is named by the
- *     entry of the configuration; without it, the home directory of the remote user;
+ *     entry of the configuration; without it, the home directory of the remote user.
+ *     An entry may also name several `roots` (for example `/opt/portfolio` and
+ *     `/etc/nginx`), and a tool may pick one of them for the operation;
  *   - **what stays open** — the tunnels and the mounts live until the server stops, or
  *     until a tool closes them: a tunnel that closes with the tool is a tunnel nobody
  *     can use.
@@ -22,12 +24,13 @@
  *
  * @depends @u2ai/shared/remote
  * @usedBy tools/remote, tools/transfer, cli
- * @exports remoteHosts, remoteTarget, openRemote, openTunnel, closeTunnel, listTunnels,
+ * @exports remoteHosts, remoteTarget, remoteRoot, openRemote, openTunnel, closeTunnel, listTunnels,
  *          openMount, closeMount, listMounts, closeRemote
  * @ai.tags ssh, remote, hosts, tunnel, mount
  * @ai.hint io
  */
 
+import path from 'node:path';
 import {
     readSshConfig,
     listSshHosts,
@@ -53,6 +56,43 @@ function configuredHosts(config) {
     return Array.isArray(config?.remotes) ? config.remotes.filter((entry) => entry && typeof entry === 'object') : [];
 }
 
+/** One configured root as a normalized absolute POSIX path, or `null`. */
+function rootOf(value) {
+    const text = String(value ?? '').trim();
+    if (!text || !text.startsWith('/')) return null;
+    const normalized = path.posix.normalize(text).replace(/\/+$/, '');
+    return normalized || '/';
+}
+
+/**
+ * Pick the root of a tool call from what the entry allows.
+ * @param {string} name
+ * @param {string|null} requested
+ * @param {string|null} primary
+ * @param {string[]} roots
+ * @returns {string|null}
+ */
+function chooseRoot(name, requested, primary, roots) {
+    if (requested === null || requested === undefined || !String(requested).trim()) return primary;
+    const wanted = rootOf(requested);
+    if (wanted && roots.includes(wanted)) return wanted;
+    const allowed = roots.length ? roots.join(', ') : (primary ?? 'the home directory (no named root)');
+    throw new Error(`The root ${String(requested).trim()} is not allowed for ${name}: allowed roots are ${allowed}.`);
+}
+
+/**
+ * The root a tool call asks for: the default root of the host, or one of the allowed roots.
+ * @param {string} name the name of the host
+ * @param {{ config?: object|null, root?: string|null }} [options]
+ * @returns {string|null} the absolute POSIX root, or `null` for the home directory
+ * @exports
+ * @ai.hint pure
+ */
+export function remoteRoot(name, { config = null, root = null } = {}) {
+    const { root: primary, roots } = remoteTarget(name, { config });
+    return chooseRoot(name, root, primary, roots);
+}
+
 /**
  * The host the name asks for, as the parameters of a connection.
  *
@@ -61,7 +101,7 @@ function configuredHosts(config) {
  *
  * @param {string} name
  * @param {{ config?: object|null }} [options]
- * @returns {{ target: object, root: string|null, entry: object|null }}
+ * @returns {{ target: object, root: string|null, roots: string[], entry: object|null }}
  * @exports
  * @ai.hint pure
  */
@@ -69,14 +109,18 @@ export function remoteTarget(name, { config = null } = {}) {
     const wanted = String(name ?? '').trim();
     if (!wanted) throw new Error('The host is not named: name the host (ssh_hosts lists them).');
     const entry = configuredHosts(config).find((item) => item.name === wanted || item.host === wanted) ?? null;
-    if (!entry) return { target: { host: wanted }, root: null, entry: null };
+    if (!entry) return { target: { host: wanted }, root: null, roots: [], entry: null };
     const target = { host: entry.host ?? entry.name };
     if (entry.user) target.user = entry.user;
     if (Number.isSafeInteger(entry.port) && entry.port > 0) target.port = entry.port;
     if (entry.identityFile) target.privateKeyPath = entry.identityFile;
     if (entry.acceptUnknownHost === true) target.acceptUnknownHost = true;
     if (entry.strictHostKeyChecking) target.strictHostKeyChecking = entry.strictHostKeyChecking;
-    return { target, root: typeof entry.root === 'string' && entry.root.trim() ? entry.root.trim() : null, entry };
+    const primary = rootOf(entry.root);
+    const extra = Array.isArray(entry.roots) ? entry.roots.map(rootOf).filter(Boolean) : [];
+    const chosen = primary ?? extra[0] ?? null;
+    const roots = [...new Set([chosen, ...extra].filter(Boolean))];
+    return { target, root: chosen, roots, entry };
 }
 
 /**
@@ -98,12 +142,14 @@ export async function remoteHosts({ config = null, env = process.env } = {}) {
         const name = String(entry.name ?? entry.host ?? '').trim();
         if (!name || seen.has(name)) continue;
         seen.add(name);
+        const { root, roots } = remoteTarget(name, { config });
         out.push({
             name,
             host: entry.host ?? name,
             user: entry.user ?? null,
             port: Number.isSafeInteger(entry.port) && entry.port > 0 ? entry.port : 22,
-            root: entry.root ?? null,
+            root,
+            roots,
             source: 'config',
         });
     }
@@ -111,11 +157,16 @@ export async function remoteHosts({ config = null, env = process.env } = {}) {
         if (seen.has(name)) continue;
         seen.add(name);
         const info = resolveSshHost(name, { config: blocks, env });
-        out.push({ name, host: info.host, user: info.user, port: info.port, root: null, source: 'ssh-config' });
+        out.push({ name, host: info.host, user: info.user, port: info.port, root: null, roots: [], source: 'ssh-config' });
     }
+    const describeRoot = (host) => {
+        const primary = host.root ? ` root ${host.root}` : ' root ~ (the home directory)';
+        const extra = host.roots.filter((item) => item !== host.root);
+        return `${primary}${extra.length ? ` also: ${extra.join(', ')}` : ''}`;
+    };
     const lines = out.length
         ? out.map((host) => `${host.name} — ${host.user ? `${host.user}@` : ''}${host.host}:${host.port}`
-            + `${host.root ? ` root ${host.root}` : ' root ~ (the home directory)'}${host.source === 'config' ? ' [config.json]' : ''}`)
+            + `${describeRoot(host)}${host.source === 'config' ? ' [config.json]' : ''}`)
         : ['(no host: add one to `remotes` of ~/.ai-serve/config.json, or to ~/.ssh/config)'];
     return {
         text: [`The hosts the agent may reach over SSH (${out.length}):`, ...lines].join('\n'),
@@ -133,9 +184,10 @@ export async function remoteHosts({ config = null, env = process.env } = {}) {
  * @ai.hint io
  */
 export async function openRemote(name, { config = null, root = null, timeoutMs = undefined } = {}) {
-    const { target, root: configured } = remoteTarget(name, { config });
+    const { target, root: configured, roots } = remoteTarget(name, { config });
+    const chosen = chooseRoot(name, root, configured, roots);
     return await createSshAccess(target, {
-        root: root ?? configured,
+        root: chosen,
         pool: true,
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });

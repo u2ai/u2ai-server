@@ -1053,10 +1053,10 @@ The agent may work on another machine over the SSH the user already has — the 
 | Tool | What it does |
 |---|---|
 | `ssh_hosts` | The machines the agent may name: the entries of `remotes` and the hosts of `~/.ssh/config`. |
-| `ssh_run` | A program and its arguments on that machine, quoted for the shell of POSIX (`bash -lc "<line>"` for a shell line). |
+| `ssh_run` | A program and its arguments on that machine, quoted for the shell of POSIX (`bash -lc "<line>"` for a shell line), in the root picked with `root` and the `cwd` inside it. |
 | `ssh_read_file`, `ssh_list_files`, `ssh_search_files` | The files of that machine, the way the local tools read them. |
-| `ssh_write_file`, `ssh_replace_in_file`, `ssh_delete_file`, `ssh_make_directory`, `ssh_copy_path` | The changes there, atomic and inside the root of the host. |
-| `ssh_transfer` | One file between the project and that machine. |
+| `ssh_write_file`, `ssh_replace_in_file`, `ssh_delete_file`, `ssh_make_directory`, `ssh_copy_path` | The changes there, atomic and inside the root picked with `root`. |
+| `ssh_transfer` | A file, or a whole tree with `recursive: true`, between the project and that machine. |
 | `ssh_tunnel` | A port of that machine opened here: a browser with the debugging port, an inspector of Node.js, a dev server on its loopback. |
 | `ssh_mount` | A directory of that machine as a directory (or a disk) of this one, with `sshfs` or `rclone`. |
 
@@ -1065,6 +1065,36 @@ The rules are the rules of the house: the access of the shared package
 SFTP and an exec channel, so the paths may not leave the root, the secret files are
 refused and a write is atomic. The root of a host is the `root` of its entry, or the home
 directory of the remote user.
+
+An entry of `remotes` may allow more than one root: `roots` lists the directories the
+tools may work in, and every SSH tool that takes a path or a working directory accepts
+`root` to pick one of them (the primary root by default — the first entry of `roots` when
+`root` is not set). Any other root is refused before a connection is opened. A tree
+transferred with `ssh_transfer` and `recursive: true` goes file by file through the local
+project root and the chosen remote root: passwords and keys, `.env` and other protected
+files, forbidden directories and symbolic links refuse the whole tree, existing files are
+replaced atomically, files that are no longer in the source are not deleted, and one
+tree is bounded by 5000 entries, 4 MiB per file and 128 MiB in total.
+
+```json
+{
+  "remotes": [
+    {
+      "name": "app",
+      "host": "192.0.2.10",
+      "user": "root",
+      "root": "/opt/portfolio",
+      "roots": ["/opt/portfolio", "/etc/systemd/system", "/etc/nginx", "/etc/portfolio", "/var/log"]
+    }
+  ]
+}
+```
+
+With such an entry the agent can run the deploy script locally, upload the built trees
+with `ssh_transfer` (`root: "/opt/portfolio"`, `recursive: true`), write the unit and nginx
+files under `/etc/systemd/system` and `/etc/nginx`, and then run `systemctl`, `nginx -t`
+or `npm ci` with `ssh_run` in that root — for example `command: "bash"`,
+`args: ["-lc", "systemctl daemon-reload && systemctl restart portfolio-api"]`.
 
 ### The knowledge the house does not have yet
 

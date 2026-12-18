@@ -432,6 +432,7 @@ export { createRunLog } from './server/runlog.js';
 export {
     remoteHosts,
     remoteTarget,
+    remoteRoot,
     openRemote,
     openTunnel,
     closeTunnel,

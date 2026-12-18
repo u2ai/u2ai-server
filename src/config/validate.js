@@ -16,7 +16,7 @@ import { familyName, groupName } from '@u2ai/shared/model-refs';
 
 /** The fields of one entry of `remotes`. */
 const REMOTE_FIELDS = Object.freeze([
-    'name', 'host', 'user', 'port', 'root', 'identityFile', 'acceptUnknownHost', 'strictHostKeyChecking',
+    'name', 'host', 'user', 'port', 'root', 'roots', 'identityFile', 'acceptUnknownHost', 'strictHostKeyChecking',
 ]);
 
 /**
@@ -246,6 +246,14 @@ function validateRemote(remote, where, fail) {
   if (remote.user != null && (typeof remote.user !== 'string' || !remote.user.trim())) fail(`${where}.user: непустая строка или null`);
   if (remote.port != null && !(Number.isSafeInteger(remote.port) && remote.port > 0 && remote.port <= 65535)) fail(`${where}.port: 1..65535 или null`);
   if (remote.root != null && (typeof remote.root !== 'string' || !remote.root.startsWith('/'))) fail(`${where}.root: абсолютный путь POSIX или null`);
+  if (remote.roots != null) {
+    if (!Array.isArray(remote.roots)) fail(`${where}.roots: массив абсолютных путей POSIX`);
+    remote.roots.forEach((item, index) => {
+      if (typeof item !== 'string' || !item.trim() || !item.startsWith('/')) {
+        fail(`${where}.roots[${index}]: абсолютный путь POSIX`);
+      }
+    });
+  }
   if (remote.identityFile != null && (typeof remote.identityFile !== 'string' || !remote.identityFile.trim())) fail(`${where}.identityFile: непустая строка или null`);
   if (remote.acceptUnknownHost != null && typeof remote.acceptUnknownHost !== 'boolean') fail(`${where}.acceptUnknownHost: true | false`);
   if (remote.strictHostKeyChecking != null && typeof remote.strictHostKeyChecking !== 'string') fail(`${where}.strictHostKeyChecking: строка или null`);

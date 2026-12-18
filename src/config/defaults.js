@@ -331,10 +331,11 @@ export const defaults = {
    * The machines of the user the agent may work on over SSH.
    *
    * The hosts of `~/.ssh/config` are known without an entry here; an entry names a host
-   * the agent may not leave (`root`), and the parameters the file of the user does not
-   * hold. The keys and the agent of the machine are used — a password is never stored.
+   * the agent may not leave (`root`), the other roots it may pick per tool call (`roots`),
+   * and the parameters the file of the user does not hold. The keys and the agent of the
+   * machine are used — a password is never stored.
    *
-   * Entry: { name, host?, user?, port?, root?, identityFile?, acceptUnknownHost?, strictHostKeyChecking? }.
+   * Entry: { name, host?, user?, port?, root?, roots?, identityFile?, acceptUnknownHost?, strictHostKeyChecking? }.
    */
   remotes: [],
 

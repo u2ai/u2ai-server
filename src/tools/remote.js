@@ -4,12 +4,14 @@
  * @purpose The tools of the remote machines: the files and the commands of another machine
  *          over SSH, the ports of that machine opened here, and its directory as a disk.
  *
- *   Every tool names a host (`host`) and works **inside the root of that host** — the
- *   directory the entry of `remotes` names, or the home directory of the remote user. The
- *   rules are the rules of the house: a path may not leave the root, the secret files and
- *   the secret directories are refused, a write is atomic. They are not re-implemented
- *   here: the access of the shared package (`@u2ai/shared/remote`) is the same facade the
- *   local tools use, with a backend that speaks SFTP and an exec channel.
+ *   Every tool names a host (`host`) and works **inside a root of that host** — the
+ *   directory the entry of `remotes` names, or the home directory of the remote user. An
+ *   entry of `remotes` may allow several roots (`roots`), and a tool call picks one of them
+ *   with `root`; every path and the working directory of a command stay inside the chosen
+ *   root. The rules are the rules of the house: a path may not leave the root, the secret
+ *   files and the secret directories are refused, a write is atomic. They are not
+ *   re-implemented here: the access of the shared package (`@u2ai/shared/remote`) is the
+ *   same facade the local tools use, with a backend that speaks SFTP and an exec channel.
  *
  *   The answers are plain text, the way the local tools answer: the model reads them, not
  *   a program.
@@ -43,12 +45,12 @@ const REMOTE_SHELL = 'bash';
  * Open the access of a host, do the work, give the connection back to the pool.
  * @template T
  * @param {string} host
- * @param {{ config?: object|null, timeoutMs?: number }} options
+ * @param {{ config?: object|null, timeoutMs?: number, root?: string|null }} options
  * @param {(access: object) => Promise<T>} body
  * @returns {Promise<T>}
  */
-async function withRemote(host, { config = null, timeoutMs = undefined }, body) {
-    const access = await openRemote(host, { config, timeoutMs });
+async function withRemote(host, { config = null, timeoutMs = undefined, root = null }, body) {
+    const access = await openRemote(host, { config, timeoutMs, root });
     try {
         return await body(access);
     } finally {
@@ -87,14 +89,14 @@ export async function sshHosts({ config = null } = {}) {
  * so an argument with a space is one argument. A shell line goes as
  * `command: 'bash', args: ['-lc', '<the line>']`.
  *
- * @param {{ config?: object|null, host: string, command: string, args?: string[], cwd?: string|null,
+ * @param {{ config?: object|null, host: string, root?: string|null, command: string, args?: string[], cwd?: string|null,
  *           timeoutMs?: number, signal?: AbortSignal|null }} options
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshRun({ config = null, host, command, args = [], cwd = null, timeoutMs = undefined, signal = null }) {
-    return await withRemote(host, { config, timeoutMs }, async (access) => {
+export async function sshRun({ config = null, host, root = null, command, args = [], cwd = null, timeoutMs = undefined, signal = null }) {
+    return await withRemote(host, { config, timeoutMs, root }, async (access) => {
         const out = await access.exec.run(command, args, {
             cwd: cwd ?? '.',
             timeoutMs: timeoutMs ?? undefined,
@@ -109,14 +111,14 @@ export async function sshRun({ config = null, host, command, args = [], cwd = nu
 
 /**
  * Read a text file of a remote machine with numbered lines.
- * @param {{ config?: object|null, host: string, path: string, startLine?: number|null,
+ * @param {{ config?: object|null, host: string, root?: string|null, path: string, startLine?: number|null,
  *           endLine?: number|null, maxBytes?: number }} options
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshReadFile({ config = null, host, path: file, startLine = null, endLine = null, maxBytes = 256 * 1024 }) {
-    return await withRemote(host, { config }, async (access) => {
+export async function sshReadFile({ config = null, host, root = null, path: file, startLine = null, endLine = null, maxBytes = 256 * 1024 }) {
+    return await withRemote(host, { config, root }, async (access) => {
         const read = await access.fs.readText(file, { maxBytes });
         if (read.text.includes('\u0000')) throw new Error(`The file is binary (${read.bytes} bytes); a picture needs the tool of the images.`);
         const lines = read.text.split(/\r?\n/);
@@ -137,13 +139,13 @@ export async function sshReadFile({ config = null, host, path: file, startLine =
 
 /**
  * The tree of a directory of a remote machine.
- * @param {{ config?: object|null, host: string, path?: string, depth?: number, includeHidden?: boolean }} options
+ * @param {{ config?: object|null, host: string, root?: string|null, path?: string, depth?: number, includeHidden?: boolean }} options
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshListFiles({ config = null, host, path: dir = '.', depth = 2, includeHidden = false }) {
-    return await withRemote(host, { config }, async (access) => {
+export async function sshListFiles({ config = null, host, root = null, path: dir = '.', depth = 2, includeHidden = false }) {
+    return await withRemote(host, { config, root }, async (access) => {
         const listing = await access.fs.listFiles(dir, { depth, includeHidden });
         return {
             text: `# ${machine(access)}:${listing.path}\n${listing.text}`,
@@ -154,13 +156,13 @@ export async function sshListFiles({ config = null, host, path: dir = '.', depth
 
 /**
  * Find a text in the files of a remote machine.
- * @param {{ config?: object|null, host: string, query: string, path?: string, limit?: number }} options
+ * @param {{ config?: object|null, host: string, root?: string|null, query: string, path?: string, limit?: number }} options
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshSearchFiles({ config = null, host, query, path: dir = '.', limit = 60 }) {
-    return await withRemote(host, { config }, async (access) => {
+export async function sshSearchFiles({ config = null, host, root = null, query, path: dir = '.', limit = 60 }) {
+    return await withRemote(host, { config, root }, async (access) => {
         const found = await access.fs.search({ query, path: dir, limit });
         const lines = found.matches.map((match) => `${match.path}:${match.line}: ${match.text}`);
         const head = found.matches.length
@@ -175,14 +177,14 @@ export async function sshSearchFiles({ config = null, host, query, path: dir = '
 
 /**
  * Write a text file on a remote machine.
- * @param {{ config?: object|null, host: string, path: string, content: string, overwrite?: boolean,
+ * @param {{ config?: object|null, host: string, root?: string|null, path: string, content: string, overwrite?: boolean,
  *           maxBytes?: number }} options
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshWriteFile({ config = null, host, path: file, content, overwrite = true, maxBytes = 4 * 1024 * 1024 }) {
-    return await withRemote(host, { config }, async (access) => {
+export async function sshWriteFile({ config = null, host, root = null, path: file, content, overwrite = true, maxBytes = 4 * 1024 * 1024 }) {
+    return await withRemote(host, { config, root }, async (access) => {
         if (!overwrite && await access.fs.exists(file)) {
             throw new Error(`The file already exists: ${file} (overwrite is false).`);
         }
@@ -198,14 +200,14 @@ export async function sshWriteFile({ config = null, host, path: file, content, o
 
 /**
  * Replace a text in a file of a remote machine.
- * @param {{ config?: object|null, host: string, path: string, search: string, replacement: string,
+ * @param {{ config?: object|null, host: string, root?: string|null, path: string, search: string, replacement: string,
  *           all?: boolean, maxBytes?: number }} options
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshReplaceInFile({ config = null, host, path: file, search, replacement, all = false, maxBytes = 256 * 1024 }) {
-    return await withRemote(host, { config }, async (access) => {
+export async function sshReplaceInFile({ config = null, host, root = null, path: file, search, replacement, all = false, maxBytes = 256 * 1024 }) {
+    return await withRemote(host, { config, root }, async (access) => {
         const out = await access.fs.replace(file, search, replacement, { all });
         if (!out.changed) {
             return {
@@ -228,13 +230,13 @@ export async function sshReplaceInFile({ config = null, host, path: file, search
 
 /**
  * Delete a file of a remote machine.
- * @param {{ config?: object|null, host: string, path: string }} options
+ * @param {{ config?: object|null, host: string, root?: string|null, path: string }} options
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshDeleteFile({ config = null, host, path: file }) {
-    return await withRemote(host, { config }, async (access) => {
+export async function sshDeleteFile({ config = null, host, root = null, path: file }) {
+    return await withRemote(host, { config, root }, async (access) => {
         const out = await access.fs.remove(file);
         return { text: `deleted ${machine(access)}:${out.path}`, data: { host: machine(access), rel: out.path } };
     });
@@ -242,13 +244,13 @@ export async function sshDeleteFile({ config = null, host, path: file }) {
 
 /**
  * Create a directory on a remote machine.
- * @param {{ config?: object|null, host: string, path: string }} options
+ * @param {{ config?: object|null, host: string, root?: string|null, path: string }} options
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshMakeDirectory({ config = null, host, path: dir }) {
-    return await withRemote(host, { config }, async (access) => {
+export async function sshMakeDirectory({ config = null, host, root = null, path: dir }) {
+    return await withRemote(host, { config, root }, async (access) => {
         const out = await access.fs.makeDir(dir);
         return { text: `created the directory ${machine(access)}:${out.path}`, data: { host: machine(access), rel: out.path } };
     });
@@ -256,13 +258,13 @@ export async function sshMakeDirectory({ config = null, host, path: dir }) {
 
 /**
  * Copy a file or a tree on a remote machine.
- * @param {{ config?: object|null, host: string, source: string, destination: string }} options
+ * @param {{ config?: object|null, host: string, root?: string|null, source: string, destination: string }} options
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshCopyPath({ config = null, host, source, destination }) {
-    return await withRemote(host, { config }, async (access) => {
+export async function sshCopyPath({ config = null, host, root = null, source, destination }) {
+    return await withRemote(host, { config, root }, async (access) => {
         const out = await access.fs.copy(source, destination, { overwrite: false });
         return {
             text: `copied ${machine(access)}:${out.source} to ${out.destination} (${out.type})`,
@@ -273,14 +275,28 @@ export async function sshCopyPath({ config = null, host, source, destination }) 
 
 /**
  * Transfer one file between a store of the house and a remote machine.
- * @param {{ config?: object|null, host: string, direction: 'upload'|'download', store?: string,
- *           storePath?: string, localPath?: string, remotePath: string, root: string }} options
+ * @param {{ config?: object|null, host: string, remoteRoot?: string|null, direction: 'upload'|'download',
+ *           store?: string, storePath?: string, localPath?: string, remotePath: string, root?: string,
+ *           recursive?: boolean }} options
+ *   `root` is the local root of the project (the store `local`), `remoteRoot` picks one of the
+ *   allowed roots of the host.
  * @returns {Promise<{ text: string, data: object }>}
  * @exports
  * @ai.hint io
  */
-export async function sshTransfer({ config = null, host, direction, store = 'local', storePath, localPath, remotePath, root }) {
-    return await withRemote(host, { config }, async (access) => {
+export async function sshTransfer({
+    config = null,
+    host,
+    remoteRoot = null,
+    direction,
+    store = 'local',
+    storePath,
+    localPath,
+    remotePath,
+    root,
+    recursive = false,
+}) {
+    return await withRemote(host, { config, root: remoteRoot }, async (access) => {
         const out = await transferBetween({
             access,
             direction,
@@ -289,6 +305,7 @@ export async function sshTransfer({ config = null, host, direction, store = 'loc
             remotePath,
             root,
             config,
+            recursive,
         });
         return { text: `${out.text} (${machine(access)})`, data: { host: machine(access), ...out.data } };
     });

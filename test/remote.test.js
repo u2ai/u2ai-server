@@ -13,12 +13,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TOOL_SPECS, TOOL_NAMES, toolAllowed, executeTool } from '../src/tools/tools.js';
-import { remoteTarget, remoteHosts, closeRemote } from '../src/agent/remote.js';
+import { remoteTarget, remoteRoot, remoteHosts, openRemote, closeRemote } from '../src/agent/remote.js';
 import { transferFile } from '../src/tools/transfer.js';
+import { validateConfig } from '../src/config/validate.js';
+import { defaults } from '../src/config/defaults.js';
 
 const CONFIG = {
     tools: { remote: true, read: true, write: true, terminal: true, allowWrite: true, allowTerminal: true },
-    remotes: [{ name: 'box', host: '10.0.0.5', user: 'me', port: 2222, root: '/srv/app' }],
+    remotes: [{
+        name: 'box',
+        host: '10.0.0.5',
+        user: 'me',
+        port: 2222,
+        root: '/srv/app',
+        roots: ['/etc/nginx', '/opt/portfolio'],
+    }],
 };
 const REMOTE_TOOLS = ['ssh_hosts', 'ssh_run', 'ssh_read_file', 'ssh_list_files', 'ssh_search_files', 'ssh_write_file',
     'ssh_replace_in_file', 'ssh_delete_file', 'ssh_make_directory', 'ssh_copy_path', 'ssh_transfer', 'ssh_tunnel', 'ssh_mount'];
@@ -50,13 +59,46 @@ test('a host of the configuration is taken by its name and by its address', () =
     const byName = remoteTarget('box', { config: CONFIG });
     assert.deepEqual(byName.target, { host: '10.0.0.5', user: 'me', port: 2222 });
     assert.equal(byName.root, '/srv/app');
+    assert.deepEqual(byName.roots, ['/srv/app', '/etc/nginx', '/opt/portfolio']);
     const byHost = remoteTarget('10.0.0.5', { config: CONFIG });
     assert.equal(byHost.root, '/srv/app');
     // A name that the configuration does not hold is left to ~/.ssh/config.
     const other = remoteTarget('u2re-dev@192.168.0.200', { config: CONFIG });
     assert.deepEqual(other.target, { host: 'u2re-dev@192.168.0.200' });
     assert.equal(other.root, null, 'the root of a host of ~/.ssh/config is its home directory');
+    assert.deepEqual(other.roots, []);
     assert.throws(() => remoteTarget('  ', { config: CONFIG }), /host/);
+});
+
+test('a tool call picks one of the allowed roots, and refuses any other', async () => {
+    assert.equal(remoteRoot('box', { config: CONFIG }), '/srv/app');
+    assert.equal(remoteRoot('box', { config: CONFIG, root: '/etc/nginx/' }), '/etc/nginx');
+    assert.equal(remoteRoot('box', { config: CONFIG, root: '/opt/portfolio' }), '/opt/portfolio');
+    assert.throws(() => remoteRoot('box', { config: CONFIG, root: '/etc/passwd' }), /not allowed for box/);
+    // Without named roots only the default root exists; an unknown root is refused before a connection opens.
+    const simple = { remotes: [{ name: 'one', host: '10.0.0.6', root: '/srv/one' }] };
+    assert.throws(() => remoteRoot('one', { config: simple, root: '/srv/two' }), /not allowed for one/);
+    await assert.rejects(
+        () => executeTool('ssh_run', { host: 'box', root: '/not-allowed', command: 'uname' }, { root: process.cwd(), config: CONFIG }),
+        /not allowed for box/,
+    );
+    assert.throws(() => remoteRoot('other', { config: simple, root: '/srv/one' }), /not allowed for other/);
+});
+
+test('the configuration accepts several roots of a host and refuses a relative one', () => {
+    validateConfig({ ...defaults, remotes: CONFIG.remotes });
+    assert.throws(
+        () => validateConfig({ ...defaults, remotes: [{ name: 'bad', host: '10.0.0.7', roots: ['relative/path'] }] }),
+        /remotes\[0\]\.roots\[0\]/,
+    );
+    assert.throws(
+        () => validateConfig({ ...defaults, remotes: [{ name: 'bad', host: '10.0.0.7', roots: '/srv/app' }] }),
+        /roots/,
+    );
+    // When only `roots` is named, the first one is the default root of the host.
+    const onlyRoots = { remotes: [{ name: 'multi', host: '10.0.0.8', roots: ['/opt/app', '/etc/app'] }] };
+    assert.equal(remoteTarget('multi', { config: onlyRoots }).root, '/opt/app');
+    assert.equal(remoteRoot('multi', { config: onlyRoots, root: '/etc/app' }), '/etc/app');
 });
 
 test('the list of the hosts names the entries of the configuration first', async () => {
@@ -64,7 +106,18 @@ test('the list of the hosts names the entries of the configuration first', async
     assert.equal(found.hosts[0].name, 'box');
     assert.equal(found.hosts[0].source, 'config');
     assert.equal(found.hosts[0].root, '/srv/app');
-    assert.match(found.text, /box — me@10\.0\.0\.5:2222 root \/srv\/app/);
+    assert.deepEqual(found.hosts[0].roots, ['/srv/app', '/etc/nginx', '/opt/portfolio']);
+    assert.match(found.text, /box — me@10\.0\.0\.5:2222 root \/srv\/app also: \/etc\/nginx, \/opt\/portfolio/);
+});
+
+test('the catalog exposes the root choice and the recursive transfer', () => {
+    for (const name of ['ssh_run', 'ssh_read_file', 'ssh_write_file', 'ssh_transfer', 'ssh_copy_path']) {
+        assert.ok('root' in TOOL_SPECS[name].parameters.properties, name);
+    }
+    assert.ok('recursive' in TOOL_SPECS.ssh_transfer.parameters.properties);
+    const required = TOOL_SPECS.ssh_transfer.parameters.required ?? [];
+    assert.ok(!required.includes('root'));
+    assert.ok(!required.includes('recursive'));
 });
 
 test('a tool of a remote machine refuses what it cannot do', async () => {
