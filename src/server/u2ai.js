@@ -521,6 +521,7 @@ export function createHub({
             authed: false,
             subs: new Set(),
             all: false,
+            completionAborts: new Set(),
         };
         sockets.set(socket.id, socket);
         return socket;
@@ -542,6 +543,10 @@ export function createHub({
     function disconnect(socket) {
         sockets.delete(socket.id);
         clientTools.delete(socket.id);
+        for (const controller of [...(socket.completionAborts ?? [])]) {
+            try { controller.abort(); } catch { /* already aborted */ }
+        }
+        socket.completionAborts?.clear?.();
         for (const [requestId, item] of [...pending]) {
             if (item.kind !== 'tool' && item.kind !== 'client-tool') continue;
             if (item.holderId !== socket.id) continue;
@@ -752,18 +757,28 @@ export function createHub({
                 return toolResult(socket, frame);
             case 'tools.register':
                 return registerTools(socket, frame);
-            case 'complete':
+            case 'complete': {
+                // A `complete` frame on the bus is served too: the editor's completion
+                // socket is `/v1/complete`, and a client that sends it here is answered
+                // the same way. The abort of the socket stops it.
                 if (!onComplete) {
                     send(socket, errorFrame('not_ready', 'The completion bridge is not running yet.'));
                     return;
                 }
-                try {
-                    const answer = await onComplete(frame);
-                    send(socket, { type: 'completion', id: frame.id, text: String(answer?.text ?? answer ?? '') });
-                } catch (error) {
-                    send(socket, errorFrame('completion_failed', error?.message ?? 'The completion failed.'));
+                const controller = new AbortController();
+                socket.completionAborts.add(controller);
+                const completed = await Promise.resolve()
+                    .then(() => onComplete(frame, { signal: controller.signal }))
+                    .then((answer) => ({ text: String(answer?.text ?? answer ?? '') }), (error) => ({ error }))
+                    .finally(() => socket.completionAborts.delete(controller));
+                if (controller.signal.aborted) return;
+                if (completed.error) {
+                    send(socket, errorFrame('completion_failed', completed.error?.message ?? 'The completion failed.'));
+                    return;
                 }
+                send(socket, { type: 'completion', id: frame.id, text: completed.text });
                 return;
+            }
             case 'ping':
                 send(socket, { type: 'pong', id: frame.id ?? null });
                 return;
@@ -1272,12 +1287,18 @@ export function attachConnection(hub, connection) {
         },
     });
     connection.on('message', (text) => {
-        const answer = decodeFrame(text);
-        if (!answer.ok) {
-            socket.send(errorFrame(answer.code, answer.message));
-            return;
+        try {
+            const answer = decodeFrame(text);
+            if (!answer.ok) {
+                socket.send(errorFrame(answer.code, answer.message));
+                return;
+            }
+            void Promise.resolve(hub.receive(socket, answer.frame)).catch((error) => {
+                try { socket.send(errorFrame('internal_error', error?.message ?? 'The frame failed.')); } catch { /* the socket is gone */ }
+            });
+        } catch (error) {
+            try { socket.send(errorFrame('internal_error', error?.message ?? 'The frame failed.')); } catch { /* the socket is gone */ }
         }
-        void Promise.resolve(hub.receive(socket, answer.frame)).catch(() => {});
     });
     connection.on('close', () => hub.disconnect(socket));
     return socket;
@@ -1316,6 +1337,7 @@ export function attachCompletionSocket(connection, { onComplete } = {}) {
 
     /** The requests that are still on their way, by their id. */
     const pending = new Map();
+    let closed = false;
 
     /**
      * Stop the request of an id.
@@ -1331,52 +1353,20 @@ export function attachCompletionSocket(connection, { onComplete } = {}) {
         return true;
     };
 
-    connection.on('message', (text) => {
-        // **The frames of this socket are read as they are.** The decoder of the bus checks
-        // the frames of a client of the bus: `cancel` there stops a **run** and needs a
-        // `runId`. The `cancel` of the completion socket stops a **request of the ghost text**
-        // and carries the id of that request — so the shared decoder would refuse it.
-        let frame = null;
-        try {
-            const parsed = JSON.parse(String(text));
-            frame = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-        } catch { /* not JSON */ }
-        if (!frame || typeof frame.type !== 'string') {
-            send(errorFrame('bad_json', 'The frame must be a JSON object with a type.'));
-            return;
-        }
-        // **Every answer carries the id of the request.** The editor waits for the answer of
-        // the id it sent: a frame without the id is a frame nobody is waiting for, and the
-        // request that asked hangs until the user types again. So the errors of this socket
-        // are answered with the id of the frame that caused them.
+    /**
+     * Answer one request of the model.
+     * @param {object} frame
+     * @param {AbortController} controller
+     * @returns {void}
+     * @ai.hint io
+     */
+    const run = (frame, controller) => {
         const id = typeof frame.id === 'string' ? frame.id : '';
         const refuse = (code, message) => send({ ...errorFrame(code, message), id: id || null });
-        if (frame.type === 'cancel') {
-            // The editor typed on: the request goes away, and no answer comes back.
-            stop(id);
-            return;
-        }
-        if (frame.type !== 'complete') {
-            refuse('bad_request', 'The completion socket takes complete frames only.');
-            return;
-        }
-        const checked = decodeFrame(text);
-        if (!checked.ok) {
-            refuse(checked.code, checked.message);
-            return;
-        }
-        if (typeof onComplete !== 'function') {
-            refuse('not_ready', 'The completion bridge is not running yet.');
-            return;
-        }
-        // A request with the same id replaces the one that is still on its way.
-        if (id) stop(id);
-        const controller = new AbortController();
-        if (id) pending.set(id, controller);
-        void Promise.resolve().then(() => onComplete(frame, { signal: controller.signal }))
+        void Promise.resolve()
+            .then(() => onComplete(frame, { signal: controller.signal }))
             .then((result) => {
-                if (id && pending.get(id) === controller) pending.delete(id);
-                if (controller.signal.aborted) return;
+                if (closed || controller.signal.aborted) return;
                 send({
                     type: 'completion',
                     id: id || null,
@@ -1384,13 +1374,71 @@ export function attachCompletionSocket(connection, { onComplete } = {}) {
                 });
             })
             .catch((error) => {
-                if (id && pending.get(id) === controller) pending.delete(id);
-                if (controller.signal.aborted) return;
+                if (closed || controller.signal.aborted) return;
                 refuse('completion_failed', error?.message ?? 'The completion failed.');
+            })
+            .finally(() => {
+                if (id && pending.get(id) === controller) pending.delete(id);
             });
+    };
+
+    connection.on('message', (text) => {
+        if (closed) return;
+        // The message of the completion socket never takes the bus down: a broken frame
+        // is answered with the error, and the socket goes on.
+        try {
+            // **The frames of this socket are read as they are.** The decoder of the bus checks
+            // the frames of a client of the bus: `cancel` there stops a **run** and needs a
+            // `runId`. The `cancel` of the completion socket stops a **request of the ghost text**
+            // and carries the id of that request — so the shared decoder would refuse it.
+            let frame = null;
+            try {
+                const parsed = JSON.parse(String(text));
+                frame = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+            } catch { /* not JSON */ }
+            if (!frame || typeof frame.type !== 'string') {
+                send(errorFrame('bad_json', 'The frame must be a JSON object with a type.'));
+                return;
+            }
+            // **Every answer carries the id of the request.** The editor waits for the answer of
+            // the id it sent: a frame without the id is a frame nobody is waiting for, and the
+            // request that asked hangs until the user types again. So the errors of this socket
+            // are answered with the id of the frame that caused them.
+            const id = typeof frame.id === 'string' ? frame.id : '';
+            const refuse = (code, message) => send({ ...errorFrame(code, message), id: id || null });
+            if (frame.type === 'cancel') {
+                // The editor typed on: the request goes away, and no answer comes back.
+                stop(id);
+                return;
+            }
+            if (frame.type !== 'complete') {
+                refuse('bad_request', 'The completion socket takes complete frames only.');
+                return;
+            }
+            const checked = decodeFrame(text);
+            if (!checked.ok) {
+                refuse(checked.code, checked.message);
+                return;
+            }
+            if (typeof onComplete !== 'function') {
+                refuse('not_ready', 'The completion bridge is not running yet.');
+                return;
+            }
+            // A request with the same id replaces the one that is still on its way.
+            if (id) stop(id);
+            if (connection.alive === false) return;
+            const controller = new AbortController();
+            if (id) pending.set(id, controller);
+            // The concurrency of the model calls is guarded by the bridge itself; the socket
+            // only keeps the abort of every request it started.
+            run(frame, controller);
+        } catch (error) {
+            send(errorFrame('internal_error', error?.message ?? 'The completion socket failed.'));
+        }
     });
 
     connection.on('close', () => {
+        closed = true;
         for (const id of [...pending.keys()]) stop(id);
     });
 }

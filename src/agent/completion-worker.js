@@ -38,25 +38,39 @@ export const COMPLETION_WORKER_ENTRY = path.resolve(
     'ai-serve-complete-worker.js',
 );
 
+/** How long the bus waits for the thread before it gives up on one request. */
+const THREAD_TIMEOUT_MS = 30_000;
+
 /**
  * The thread of the completion, from the side of the bus.
  *
  * One thread for all the requests: they are small, and a second thread would only add a
  * queue. Every request carries its id, so an answer always finds the one who asked.
  *
- * @param {{ config?: object|null, env?: object|null, entry?: string|null }} [options]
+ * @param {{ config?: object|null, env?: object|null, entry?: string|null, timeoutMs?: number }} [options]
  * @returns {{ ask: (frame: object, signal?: AbortSignal|null) => Promise<{ id: string|null, text: string }|null>,
  *   close: () => Promise<void>, alive: () => boolean }}
  * @exports
  * @ai.hint io
  */
-export function createCompletionWorker({ config = null, env = null, entry = null } = {}) {
+export function createCompletionWorker({ config = null, env = null, entry = null, timeoutMs = THREAD_TIMEOUT_MS } = {}) {
     /** @type {import('node:worker_threads').Worker|null} */
     let worker = null;
     let broken = false;
     let seq = 0;
     /** The requests that wait for their answer, by their id. */
     const pending = new Map();
+    const waitLimit = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : THREAD_TIMEOUT_MS;
+
+    /**
+     * Resolve every pending request with nothing.
+     * @returns {void}
+     * @ai.hint pure
+     */
+    const failPending = () => {
+        for (const item of pending.values()) item.finish(null);
+        pending.clear();
+    };
 
     /**
      * Start the thread, once.
@@ -66,8 +80,9 @@ export function createCompletionWorker({ config = null, env = null, entry = null
     const start = () => {
         if (worker) return true;
         if (broken) return false;
+        let created;
         try {
-            worker = new Worker(entry ?? COMPLETION_WORKER_ENTRY, {
+            created = new Worker(entry ?? COMPLETION_WORKER_ENTRY, {
                 workerData: { config: config ?? null },
                 env: env ?? process.env,
                 stdout: true,
@@ -79,33 +94,26 @@ export function createCompletionWorker({ config = null, env = null, entry = null
             worker = null;
             return false;
         }
-        worker.on('message', (message) => {
-            const item = pending.get(String(message?.id ?? ''));
+        worker = created;
+        created.on('message', (message) => {
+            const key = String(message?.id ?? '');
+            const item = pending.get(key);
             if (!item) return;
-            pending.delete(String(message.id));
-            clearTimeout(item.timer);
+            pending.delete(key);
             // The thread answered — even with an error. An error of the thread is an error
             // of the request: the caller must **not** ask again, or the house pays twice.
-            item.resolve({ id: item.frameId, text: String(message?.text ?? ''), failed: message?.type === 'error' });
+            item.finish({ id: item.frameId, text: String(message?.text ?? ''), failed: message?.type === 'error' });
         });
-        worker.on('error', () => {
+        created.on('error', () => {
             broken = true;
-            worker = null;
-            for (const item of pending.values()) {
-                clearTimeout(item.timer);
-                item.resolve(null);
-            }
-            pending.clear();
+            if (worker === created) worker = null;
+            failPending();
         });
-        worker.on('exit', () => {
+        created.on('exit', () => {
             // The thread ended: the caller goes back to its own thread, and the next
-            // request starts a new one.
-            worker = null;
-            for (const item of pending.values()) {
-                clearTimeout(item.timer);
-                item.resolve(null);
-            }
-            pending.clear();
+            // request starts a new one. An old thread exiting late never clears a newer one.
+            if (worker === created) worker = null;
+            failPending();
         });
         return true;
     };
@@ -125,36 +133,55 @@ export function createCompletionWorker({ config = null, env = null, entry = null
          * @ai.hint io
          */
         ask(frame, signal = null) {
+            if (signal?.aborted) {
+                return Promise.resolve({ id: frame?.id ?? null, text: '', failed: true });
+            }
             if (!start() || !worker) return Promise.resolve(null);
+            const thread = worker;
             const id = `${Date.now().toString(36)}-${(seq += 1)}`;
             return new Promise((resolve) => {
-                const timer = setTimeout(() => {
+                let settled = false;
+                let timer = null;
+                const entry = {
+                    frameId: typeof frame?.id === 'string' ? frame.id : null,
+                    /** @param {object|null} value */
+                    finish: (value) => {
+                        if (settled) return;
+                        settled = true;
+                        if (timer) {
+                            clearTimeout(timer);
+                            timer = null;
+                        }
+                        signal?.removeEventListener('abort', onAbort);
+                        resolve(value);
+                    },
+                };
+                /** @returns {void} */
+                const onAbort = () => {
+                    if (pending.get(id) === entry) pending.delete(id);
+                    try { thread.postMessage({ type: 'cancel', id }); } catch { /* the thread is gone */ }
+                    entry.finish({ id: frame?.id ?? null, text: '', failed: true });
+                };
+                pending.set(id, entry);
+                timer = setTimeout(() => {
                     // The thread is late. The caller answers with an empty text: asking again
                     // would be a second paid question, and the first one is still on its way.
-                    pending.delete(id);
-                    try { worker?.postMessage({ type: 'cancel', id }); } catch { /* the thread is gone */ }
-                    resolve({ id: frame?.id ?? null, text: '', failed: true });
-                }, 30_000);
+                    if (pending.get(id) === entry) pending.delete(id);
+                    try { thread.postMessage({ type: 'cancel', id }); } catch { /* the thread is gone */ }
+                    entry.finish({ id: frame?.id ?? null, text: '', failed: true });
+                }, waitLimit);
                 timer.unref?.();
-                // The id the caller knows is the id of the frame of the editor; the id of
-                // the thread is only the key of the queue.
-                pending.set(id, { resolve, timer, frameId: typeof frame?.id === 'string' ? frame.id : null });
-                const onAbort = () => {
-                    const item = pending.get(id);
-                    if (!item) return;
-                    pending.delete(id);
-                    clearTimeout(item.timer);
-                    try { worker?.postMessage({ type: 'cancel', id }); } catch { /* the thread is gone */ }
-                    resolve({ id: frame?.id ?? null, text: '', failed: true });
-                };
                 signal?.addEventListener('abort', onAbort, { once: true });
+                if (signal?.aborted) {
+                    onAbort();
+                    return;
+                }
                 try {
-                    worker.postMessage({ type: 'complete', id, frame });
+                    thread.postMessage({ type: 'complete', id, frame });
                 } catch {
                     pending.delete(id);
-                    clearTimeout(timer);
                     // The thread could not take the frame: it is not there.
-                    resolve(null);
+                    entry.finish(null);
                 }
             });
         },
@@ -168,11 +195,7 @@ export function createCompletionWorker({ config = null, env = null, entry = null
             const current = worker;
             worker = null;
             broken = true;
-            for (const item of pending.values()) {
-                clearTimeout(item.timer);
-                item.resolve(null);
-            }
-            pending.clear();
+            failPending();
             try { await current?.terminate?.(); } catch { /* already gone */ }
         },
 

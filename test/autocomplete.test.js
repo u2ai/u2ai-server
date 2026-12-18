@@ -25,10 +25,88 @@ import {
   completeAtCursor,
   resetCompletionCache,
 } from '../src/agent/autocomplete.js';
+import { createClient } from '@u2ai/shared/openai-client';
+import { createServer } from 'node:http';
 import { startServe } from '../src/server/serve.js';
 import { attachCompletionSocket } from '../src/server/u2ai.js';
+import { createCompletionLimiter } from '../src/agent/completion-limiter.js';
 import { EventEmitter } from 'node:events';
 import { COMPLETION_WINDOWS, MAX_COMPLETION_CONTEXT_BYTES, MAX_COMPLETION_FRAME_BYTES } from '../src/shared/protocol.js';
+
+test('completion socket contains asynchronous failures and keeps serving', async () => {
+  const socket = new EventEmitter();
+  const sent = [];
+  socket.send = (message) => sent.push(JSON.parse(message));
+  let calls = 0;
+  attachCompletionSocket(socket, { async onComplete() {
+    if (++calls === 1) throw new Error('completion failed asynchronously');
+    return { text: 'ok' };
+  } });
+  const frame = { type: 'complete', id: 'one', content: 'x', cursor: { line: 0, character: 1 }, language: 'js' };
+  socket.emit('message', JSON.stringify(frame));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent[0].type, 'error');
+  assert.equal(sent[0].id, 'one');
+  socket.emit('message', JSON.stringify({ ...frame, id: 'two' }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent[1].text, 'ok');
+});
+
+test('closing the completion socket aborts the requests in flight', async () => {
+  const socket = new EventEmitter();
+  socket.send = () => {};
+  const signals = [];
+  attachCompletionSocket(socket, { onComplete(frame, { signal }) {
+    signals.push(signal);
+    return new Promise(() => {});
+  } });
+  const frame = { type: 'complete', id: 'one', content: 'x', cursor: { line: 0, character: 1 }, language: 'js' };
+  socket.emit('message', JSON.stringify(frame));
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.emit('close');
+  assert.equal(signals[0].aborted, true);
+});
+
+test('the completion limiter bounds concurrency and drops timed out requests', async () => {
+  const limiter = createCompletionLimiter({ maxConcurrent: 1, timeoutMs: 40 });
+  const release = [];
+  const first = limiter.run((signal) => new Promise((resolve) => release.push({ resolve, signal })));
+  assert.equal(limiter.stats().active, 1);
+  const busy = await limiter.run(async () => 'never');
+  assert.equal(busy.busy, true);
+  const failed = await limiter.run(() => { throw new Error('boom'); });
+  // The second task was refused while the first one held the slot; the slot is still held.
+  assert.equal(failed.busy, true);
+  release[0].resolve('ok');
+  assert.equal((await first).value, 'ok');
+  assert.equal(limiter.stats().active, 0);
+
+  // A request over the deadline is aborted and answered as timed out.
+  let aborted = false;
+  const timed = await limiter.run((signal) => new Promise((resolve) => {
+    signal.addEventListener('abort', () => { aborted = true; }, { once: true });
+    setTimeout(() => resolve('late'), 200);
+  }));
+  assert.equal(timed.timedOut, true);
+  assert.equal(aborted, true);
+  assert.equal(limiter.stats().active, 0);
+
+  // A failed task is reported as an error, and never becomes an unhandled rejection.
+  const error = await limiter.run(async () => { throw new Error('boom'); });
+  assert.match(error.error.message, /boom/);
+  assert.equal(limiter.stats().active, 0);
+});
+
+test('a cancelled completion is not started by the limiter', async () => {
+  const limiter = createCompletionLimiter({ maxConcurrent: 2, timeoutMs: 1000 });
+  const controller = new AbortController();
+  controller.abort();
+  let started = false;
+  const out = await limiter.run(async () => { started = true; return 'never'; }, { signal: controller.signal });
+  assert.equal(out.aborted, true);
+  assert.equal(started, false);
+  assert.equal(limiter.stats().active, 0);
+});
 
 test('completion socket contains synchronous failures and keeps serving', async () => {
   const socket = new EventEmitter();
@@ -269,6 +347,122 @@ test('a planning paragraph is not an insertion', () => {
   assert.equal(acceptInsertion('We need to check the cursor and then we should probably write a small helper for it'), '');
 });
 
+/**
+ * A fake API that answers the completion of one host.
+ * @returns {Promise<{ url: string, requests: object[], stop: Function }>}
+ */
+async function startFakeApi() {
+    const requests = [];
+    const server = createServer((request, response) => {
+        let body = '';
+        request.on('data', (chunk) => { body += chunk; });
+        request.on('end', () => {
+            let parsed = {};
+            try { parsed = body ? JSON.parse(body) : {}; } catch { parsed = {}; }
+            requests.push({ url: String(request.url), authorization: request.headers.authorization, body: parsed });
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({
+                status: 'completed',
+                output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'const b = 2;' }] }],
+            }));
+        });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+        url: `http://127.0.0.1:${server.address()?.port ?? 0}/v1`,
+        requests,
+        stop() { server.close(); },
+    };
+}
+
+test('the completion asks its own endpoint with its own key', async () => {
+    resetCompletionCache();
+    const api = await startFakeApi();
+    try {
+        const client = await createClient({
+            config: {
+                model: 'agent-model',
+                completion: { model: 'ghost-model' },
+                completionBackends: [{ baseURL: api.url, apiKey: 'ghost-key' }],
+            },
+            env: {},
+        });
+        const out = await completeAtCursor({
+            client,
+            config: {
+                model: 'agent-model',
+                completion: { model: 'ghost-model', effort: 'none' },
+                completionBackends: [{ baseURL: api.url, apiKey: 'ghost-key' }],
+            },
+            frame: { id: 'c1', content: 'const a = 1;\n', cursor: { line: 0, character: 12 }, path: 'src/index.js' },
+        });
+        assert.equal(out.text, 'const b = 2;');
+        assert.equal(api.requests.length, 1, 'the ghost text went to the host of the completion');
+        assert.equal(api.requests[0].authorization, 'Bearer ghost-key');
+        assert.equal(api.requests[0].body.model, 'ghost-model');
+    } finally {
+        api.stop();
+    }
+});
+
+/**
+ * A fake API that serves only the chat route — the shape of a local model server.
+ * @returns {Promise<{ url: string, requests: object[], stop: Function }>}
+ */
+async function startChatOnlyApi() {
+    const requests = [];
+    const server = createServer((request, response) => {
+        let body = '';
+        request.on('data', (chunk) => { body += chunk; });
+        request.on('end', () => {
+            let parsed = {};
+            try { parsed = body ? JSON.parse(body) : {}; } catch { parsed = {}; }
+            requests.push({ url: String(request.url), authorization: request.headers.authorization, body: parsed });
+            if (!String(request.url).endsWith('/chat/completions')) {
+                // The responses route is not here: the client must find the other way in.
+                response.writeHead(404, { 'content-type': 'application/json' });
+                response.end(JSON.stringify({ error: { message: 'Unknown route /responses' } }));
+                return;
+            }
+            response.writeHead(200, { 'content-type': 'application/json' });
+            response.end(JSON.stringify({
+                id: 'chat_1',
+                model: parsed.model ?? 'local',
+                choices: [{ index: 0, message: { role: 'assistant', content: 'const b = 2;' }, finish_reason: 'stop' }],
+            }));
+        });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return {
+        url: `http://127.0.0.1:${server.address()?.port ?? 0}/v1`,
+        requests,
+        stop() { server.close(); },
+    };
+}
+
+test('a local server that serves only the chat route still answers the ghost text', async () => {
+    resetCompletionCache();
+    const api = await startChatOnlyApi();
+    try {
+        const config = {
+            model: 'agent-model',
+            completion: { model: 'ghost-model', effort: 'none' },
+            completionBackends: [{ baseURL: api.url, apiKey: 'ghost-key' }],
+        };
+        const client = await createClient({ config, env: {} });
+        const out = await completeAtCursor({
+            client,
+            config,
+            frame: { id: 'c1', content: 'const a = 1;\n', cursor: { line: 0, character: 12 }, path: 'src/index.js' },
+        });
+        assert.equal(out.text, 'const b = 2;');
+        assert.ok(api.requests.some((item) => item.url.endsWith('/chat/completions')), 'the chat route answered');
+        assert.equal(api.requests.at(-1).authorization, 'Bearer ghost-key');
+    } finally {
+        api.stop();
+    }
+});
+
 test('the completion asks the model and cleans the answer', async () => {
   resetCompletionCache();
   const { client, calls } = fakeClient('```js\nconst b = 2;\n```');
@@ -427,4 +621,27 @@ test('the frame of the completion is checked', async () => {
 test('the limits of the protocol are the ones of the window', () => {
   assert.equal(MAX_COMPLETION_CONTEXT_BYTES, 32_768);
   assert.equal(MAX_COMPLETION_FRAME_BYTES, 65_536);
+});
+
+test('a completion that outlives its deadline is aborted by the HTTP bridge', async () => {
+  const home = await tempHome();
+  let signal = null;
+  const handle = await startServe({
+    home,
+    port: 0,
+    config: { completion: { timeoutMs: 60 } },
+    onComplete: async (frame, options) => {
+      signal = options?.signal ?? null;
+      await new Promise((resolve) => {
+        if (signal?.aborted) resolve();
+        else signal?.addEventListener('abort', resolve, { once: true });
+      });
+      return { id: frame.id, text: '' };
+    },
+  });
+  const body = { id: 'c1', content: 'const a = 1;\n', cursor: { line: 0, character: 12 } };
+  const answer = await request(`${handle.httpURL}/v1/complete`, { method: 'POST', token: handle.token, body });
+  assert.equal(answer.status, 200);
+  assert.equal(signal?.aborted, true);
+  await handle.close();
 });

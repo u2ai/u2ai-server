@@ -312,6 +312,7 @@ export function validateConfig(config) {
   if (!Number.isSafeInteger(c.timeoutMs) || c.timeoutMs < 5_000 || c.timeoutMs > 600_000) fail('timeoutMs: 5000..600000');
 
   validateBackendList(c.backends, 'backends', fail);
+  validateBackendList(c.completionBackends, 'completionBackends', fail);
   validateModelBackends(c.modelsBackends, fail);
   if (!isRecord(c.fallback)) fail('fallback должен быть объектом');
   if (typeof c.fallback.enabled !== 'boolean') fail('fallback.enabled: true | false');
@@ -393,7 +394,7 @@ export function validateConfig(config) {
   checkModelRef(c.completion.model, 'completion.model', fail, c);
   if (c.completion.effort !== null && !ENUMS.reasoningEfforts.includes(c.completion.effort)) fail(`completion.effort: ${ENUMS.reasoningEfforts.join(' | ')}`);
   // The price of the completion: the cap of the answer and the size of the window.
-  for (const key of ['maxOutputTokens', 'maxContextBytes', 'maxFrameBytes']) {
+  for (const key of ['maxOutputTokens', 'maxContextBytes', 'maxFrameBytes', 'maxConcurrent', 'timeoutMs']) {
     const value = c.completion[key];
     if (value !== null && !(Number.isSafeInteger(value) && value > 0)) fail(`completion.${key}: целое > 0 или null`);
   }

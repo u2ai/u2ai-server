@@ -41,6 +41,7 @@ import { connectServers } from './client/proxy.js';
 import { acpProxyFromConnections } from '@u2ai/shared/acp-proxy';
 import { createClient } from '@u2ai/shared/openai-client';
 import { completeAtCursor } from './agent/autocomplete.js';
+import { createCompletionLimiter } from './agent/completion-limiter.js';
 import { createCompletionWorker } from './agent/completion-worker.js';
 import { discoverSkills, skillsDirectory } from './agent/skills.js';
 import { TOOL_NAMES, TOOL_SPECS, toolAllowed } from './tools/tools.js';
@@ -211,25 +212,68 @@ async function commandServe(opts, context = {}) {
     // so the server starts even when the keys of the backends are not set yet.
     let clientPromise = null;
     const completionClient = () => {
-        if (!clientPromise) clientPromise = createClient({ config, env: process.env });
+        if (!clientPromise) {
+            clientPromise = createClient({ config, env: process.env }).catch((error) => {
+                // A client that could not be made is not kept: the next request tries again.
+                clientPromise = null;
+                throw error;
+            });
+        }
         return clientPromise;
     };
     // **The completion runs in a thread of its own.** A completion happens on every pause
     // of the typing, and cutting the window, asking the model and cleaning the answer on
     // the thread of the bus would stop the bus: no event, no frame, a frozen panel. The
     // thread does that work apart, and the bus only forwards the frame and the text.
-    const completionThread = createCompletionWorker({ config, env: process.env });
-    const onComplete = async (frame, options = {}) => {
-        // The bridge may hand the signal of a cancellation: the user typed on, and the
-        // answer of a text that is no longer there is not worth its price.
-        const signal = options?.signal instanceof AbortSignal ? options.signal : null;
-        const fromThread = await completionThread.ask(frame, signal);
-        if (fromThread) return fromThread;
-        // No thread, or it did not answer: the bus does the work itself.
-        const client = await completionClient();
-        const out = await completeAtCursor({ client, config, frame, signal });
-        return { id: out.id, text: out.text };
-    };
+    // Wait a little longer than the request itself: the thread cancels the request and
+    // answers with an empty text by its own deadline, and the busy slot of the limiter is
+    // then freed cleanly. A shorter outer deadline would return while the inner work lives.
+    const completionLimit = Number.isSafeInteger(config?.completion?.maxConcurrent) ? config.completion.maxConcurrent : undefined;
+    const completionTimeout = Number.isSafeInteger(config?.completion?.timeoutMs) ? config.completion.timeoutMs : 30_000;
+    const completionThread = createCompletionWorker({ config, env: process.env, timeoutMs: completionTimeout + 1_000 });
+    const completionLimiter = createCompletionLimiter({
+        maxConcurrent: completionLimit,
+        timeoutMs: completionTimeout + 5_000,
+    });
+    const onComplete = config?.completion?.enabled === false
+        ? null
+        : async (frame, options = {}) => {
+            // The bridge may hand the signal of a cancellation: the user typed on, and the
+            // answer of a text that is no longer there is not worth its price.
+            const signal = options?.signal instanceof AbortSignal ? options.signal : null;
+            const outcome = await completionLimiter.run(async (taskSignal) => {
+                const linked = new AbortController();
+                const abortTask = () => {
+                    try { linked.abort(taskSignal.reason); } catch { /* already aborted */ }
+                };
+                const abortOuter = () => {
+                    try { linked.abort(signal?.reason); } catch { /* already aborted */ }
+                };
+                if (taskSignal.aborted) abortTask();
+                else taskSignal.addEventListener('abort', abortTask, { once: true });
+                if (signal?.aborted) abortOuter();
+                else signal?.addEventListener('abort', abortOuter, { once: true });
+                try {
+                    const fromThread = await completionThread.ask(frame, linked.signal);
+                    if (fromThread) return fromThread;
+                    // No thread, or it did not answer: the bus does the work itself.
+                    const client = await completionClient();
+                    const out = await completeAtCursor({ client, config, frame, signal: linked.signal });
+                    return { id: out.id, text: out.text };
+                } finally {
+                    taskSignal.removeEventListener('abort', abortTask);
+                    signal?.removeEventListener('abort', abortOuter);
+                }
+            }, { signal });
+            if (outcome.value) return outcome.value;
+            if (outcome.busy) return { id: frame?.id ?? null, text: '', busy: true };
+            if (outcome.timedOut) return { id: frame?.id ?? null, text: '', timedOut: true };
+            if (outcome.aborted) return { id: frame?.id ?? null, text: '', aborted: true };
+            // A refusal of the API or a failure of the network is an answer with an empty
+            // text, not a crash of the server: the editor shows nothing and the work goes on.
+            if (outcome.error) return { id: frame?.id ?? null, text: '', failed: true };
+            return { id: frame?.id ?? null, text: '' };
+        };
 
     let handle;
     try {

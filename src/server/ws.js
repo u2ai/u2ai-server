@@ -146,7 +146,9 @@ export class WsConnection extends EventEmitter {
         this.#maxFrameBytes = maxFrameBytes;
         this.#ping = pingIntervalMs > 0
             ? setInterval(() => {
-                if (this.#alive) this.#socket.write(encodeWsFrame(OPCODE.ping, Buffer.alloc(0)));
+                if (this.#alive) {
+                    try { this.#socket.write(encodeWsFrame(OPCODE.ping, Buffer.alloc(0))); } catch { this.#shutdown(CLOSE.internal, false); }
+                }
             }, pingIntervalMs)
             : null;
         this.#idle = setInterval(() => {
@@ -154,7 +156,13 @@ export class WsConnection extends EventEmitter {
         }, Math.max(15, Math.min(idleMs, 1000)));
         this.#ping?.unref?.();
         this.#idle?.unref?.();
-        socket.on('data', (chunk) => this.#onData(chunk));
+        socket.on('data', (chunk) => {
+            try {
+                this.#onData(chunk);
+            } catch {
+                this.#shutdown(CLOSE.internal, false);
+            }
+        });
         socket.on('close', () => this.#shutdown(CLOSE.internal, false));
         socket.on('error', () => this.#shutdown(CLOSE.internal, false));
     }
@@ -167,7 +175,11 @@ export class WsConnection extends EventEmitter {
      */
     send(text) {
         if (!this.#alive) return;
-        this.#socket.write(encodeWsFrame(OPCODE.text, Buffer.from(String(text), 'utf8')));
+        try {
+            this.#socket.write(encodeWsFrame(OPCODE.text, Buffer.from(String(text), 'utf8')));
+        } catch {
+            this.#shutdown(CLOSE.internal, false);
+        }
     }
 
     /**
@@ -345,25 +357,30 @@ export function listenWebSocket({
     });
 
     server.on('upgrade', (req, socket, head) => {
-        if (onUpgrade?.(req, socket, head)) return;
-        const key = req.headers['sec-websocket-key'];
-        const connection = String(req.headers.connection ?? '');
-        if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || !/upgrade/i.test(connection) || !key) {
-            socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
-            return;
+        try {
+            if (onUpgrade?.(req, socket, head)) return;
+            const key = req.headers['sec-websocket-key'];
+            const connection = String(req.headers.connection ?? '');
+            if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || !/upgrade/i.test(connection) || !key) {
+                socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+                return;
+            }
+            sockets.add(socket);
+            socket.on('close', () => sockets.delete(socket));
+            socket.on('error', () => { /* the close event removes the socket */ });
+            socket.write([
+                'HTTP/1.1 101 Switching Protocols',
+                'Upgrade: websocket',
+                'Connection: Upgrade',
+                `Sec-WebSocket-Accept: ${acceptKey(key)}`,
+                '',
+                '',
+            ].join('\r\n'));
+            const connection2 = new WsConnection(socket, { maxFrameBytes, pingIntervalMs, idleMs });
+            onConnection(connection2, head, req);
+        } catch {
+            try { socket.destroy(); } catch { /* already gone */ }
         }
-        sockets.add(socket);
-        socket.on('close', () => sockets.delete(socket));
-        socket.write([
-            'HTTP/1.1 101 Switching Protocols',
-            'Upgrade: websocket',
-            'Connection: Upgrade',
-            `Sec-WebSocket-Accept: ${acceptKey(key)}`,
-            '',
-            '',
-        ].join('\r\n'));
-        const connection2 = new WsConnection(socket, { maxFrameBytes, pingIntervalMs, idleMs });
-        onConnection(connection2, head, req);
     });
 
     return new Promise((resolve, reject) => {

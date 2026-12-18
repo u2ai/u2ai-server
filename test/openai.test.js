@@ -304,6 +304,38 @@ test('the backends with a key win, the per-model list wins over the general one'
     assert.deepEqual(perModel.map((item) => item.baseURL), ['https://m.test/v1']);
 });
 
+test('the completion asks its own hosts, with their own keys', () => {
+    const config = {
+        baseURL: 'https://primary.test/v1',
+        apiKey: 'sk-1',
+        backends: [{ baseURL: 'https://a.test/v1', env: 'A_KEY' }],
+        completionBackends: [
+            { baseURL: 'http://127.0.0.1:11434/v1', apiKey: 'local-key' },
+            { baseURL: 'https://ghost.test/v1', env: 'GHOST_KEY' },
+        ],
+    };
+    const chain = resolveBackends(config, { kind: 'completion', env: { GHOST_KEY: 'ghost-key' } });
+    assert.deepEqual(chain.map((item) => item.baseURL), [
+        'http://127.0.0.1:11434/v1',
+        'https://ghost.test/v1',
+    ]);
+    assert.equal(chain[0].apiKey, 'local-key');
+    assert.equal(chain[1].apiKey, 'ghost-key');
+    // Without a pool of its own the completion asks the hosts of the house.
+    const house = resolveBackends({ ...config, completionBackends: [] }, { kind: 'completion', env: { A_KEY: 'a-key' } });
+    assert.deepEqual(house.map((item) => item.baseURL), ['https://a.test/v1']);
+});
+
+test('a host that says it has no responses route is asked on the chat route', () => {
+    const config = {
+        completionBackends: [{ baseURL: 'https://chat-only.test/v1', apiKey: 'k', supports: { responses: false } }],
+    };
+    const chain = resolveBackends(config, { kind: 'completion', env: {} });
+    assert.deepEqual(chain.map((item) => item.baseURL), ['https://chat-only.test/v1']);
+    // The flag of the host is what the client reads to skip it on the responses route.
+    assert.equal(chain[0].supports.responses, false);
+});
+
 test('a backend without a key is used when no backend has one', () => {
     const config = { baseURL: 'https://primary.test/v1', apiKey: null, backends: [{ baseURL: 'https://a.test/v1' }] };
     const chain = resolveBackends(config, { env: {} });

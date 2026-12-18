@@ -99,6 +99,18 @@ export const defaults = {
     { baseURL: 'https://sprutdock.ru/v1', env: 'SPRUTDOCK_API_KEY' },
     { baseURL: 'https://gptunnel.ru/v1', env: 'GPTUNNEL_API_KEY' },
   ],
+  /**
+   * Ordered hosts of the tab-completion — the ghost text and its own gateway.
+   *
+   * The ghost text is a small action, and it is often served by another host than the agent:
+   * a local model server, another account of the same provider, a proxy of the office. The
+   * list is empty by default, and then the hosts of the house answer the ghost text too.
+   *
+   * The entry is the same as the entry of the house: { baseURL, apiKey?, env?, headers?,
+   * body?, supports? }. The key may live in the environment: the entry names the variable
+   * in `env`.
+   */
+  completionBackends: [],
   /** Per-model host lists: { "<model>": [{ baseURL, apiKey?, prefix?, vendor?, suffix?, type? }] }. */
   modelsBackends: {},
   /**
@@ -292,6 +304,10 @@ export const defaults = {
     maxContextBytes: MAX_COMPLETION_CONTEXT_BYTES,
     /** The hard ceiling of the prompt of one completion, in bytes. */
     maxFrameBytes: MAX_COMPLETION_FRAME_BYTES,
+    /** The most completions that run at once; the next one answers with an empty text. */
+    maxConcurrent: 4,
+    /** The deadline of one completion, in milliseconds. */
+    timeoutMs: 30_000,
   },
 
   // --- MCP ------------------------------------------------------------------
@@ -407,6 +423,7 @@ export function defaultConfigText() {
       enabled: defaults.completion.enabled,
       model: defaults.completion.model,
     },
+    completionBackends: structuredClone(defaults.completionBackends),
     modelFamilies: structuredClone(defaults.modelFamilies),
     modelGroups: structuredClone(defaults.modelGroups),
     mcp: {

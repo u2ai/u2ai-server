@@ -556,6 +556,9 @@ export async function completeAtCursor({ client, config = null, frame = {}, sign
         instructions: COMPLETION_INSTRUCTIONS,
         input: context.prompt,
         effort,
+        // The ghost text may live on another gateway than the agent: the pool of the
+        // completion (`completionBackends`) is asked when the config names one.
+        kind: 'completion',
         // The cap of the answer: an insertion is a few characters, and the reasoning is
         // billed as the answer.
         maxOutputTokens: maxOutputFor(model, config, wanted),

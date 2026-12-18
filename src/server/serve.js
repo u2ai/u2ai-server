@@ -227,6 +227,7 @@ export async function startServe({
         onComplete,
         onStructure,
         maxBodyBytes: config?.limits?.maxBodyBytes ?? 8 * 1024 * 1024,
+        requestTimeoutMs: Number.isSafeInteger(config?.completion?.timeoutMs) ? config.completion.timeoutMs : 30_000,
     });
     // The MCP endpoint shares the port and the token of the bus.
     const mcpHandler = mcp ? createMcpHttpHandler({ server: mcp, tokens }) : null;

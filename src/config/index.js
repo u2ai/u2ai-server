@@ -144,6 +144,9 @@ export function redactConfig(config) {
   if (Array.isArray(out.completion?.tokens)) {
     out.completion.tokens = out.completion.tokens.map((token) => short(token));
   }
+  if (Array.isArray(out.completionBackends)) {
+    for (const item of out.completionBackends) if (item && typeof item === 'object' && item.apiKey) item.apiKey = short(item.apiKey);
+  }
   if (Array.isArray(out.services)) {
     for (const item of out.services) if (item && typeof item === 'object' && item.token) item.token = short(item.token);
   }

@@ -23,6 +23,33 @@ import { validateComplete } from '../shared/decoder.js';
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const textOf = (value) => (typeof value === 'string' ? value : '');
 
+/**
+ * The abort signal of one HTTP request: the client may close the socket before the answer,
+ * and the bridge must stop the work that nobody waits for.
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} timeoutMs
+ * @returns {AbortSignal}
+ * @ai.hint pure
+ */
+function timeoutSignal(req, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('The request timed out.')), timeoutMs);
+    timer.unref?.();
+    const onClose = () => {
+        if (!req.complete) controller.abort(new Error('The client is gone.'));
+    };
+    const onAborted = () => controller.abort(new Error('The client is gone.'));
+    req?.once?.('close', onClose);
+    req?.once?.('aborted', onAborted);
+    const clear = () => {
+        clearTimeout(timer);
+        req?.off?.('close', onClose);
+        req?.off?.('aborted', onAborted);
+    };
+    controller.signal.addEventListener('abort', clear, { once: true });
+    return { signal: controller.signal, clear };
+}
+
 /** The routes of the HTTP part. */
 export const HTTP_ROUTES = Object.freeze([
     Object.freeze({ method: 'GET', path: '/health', auth: false, name: 'health' }),
@@ -157,6 +184,7 @@ export function createHttpHandler({
     onStructure = null,
     onHealth = null,
     maxBodyBytes = 8 * 1024 * 1024,
+    requestTimeoutMs = 30_000,
 } = {}) {
     return async function handle(req, res) {
         for (const [name, value] of Object.entries(corsHeaders())) res.setHeader(name, value);
@@ -214,7 +242,6 @@ export function createHttpHandler({
             respondJson(res, body.code === 'too_large' ? 413 : 400, { error: { code: body.code, message: body.message } });
             return true;
         }
-
         if (route.name === 'complete') {
             const checked = validateComplete({ type: 'complete', ...body.value });
             if (!checked.ok) {
@@ -226,8 +253,13 @@ export function createHttpHandler({
                 return true;
             }
             try {
-                const answer = await onComplete(checked.frame, req);
-                respondJson(res, 200, isRecord(answer) ? answer : { text: textOf(answer) });
+                const cancellation = timeoutSignal(req, requestTimeoutMs);
+                try {
+                    const answer = await onComplete(checked.frame, { signal: cancellation.signal });
+                    respondJson(res, 200, isRecord(answer) ? answer : { text: textOf(answer) });
+                } finally {
+                    cancellation.clear();
+                }
             } catch (error) {
                 respondJson(res, 500, { error: { code: 'internal_error', message: error?.message ?? 'The completion failed.' } });
             }

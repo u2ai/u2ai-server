@@ -56,6 +56,21 @@ test('the environment fills the config', () => {
   assert.equal(out.mcp.transport, 'http');
 });
 
+test('the environment names the endpoint and the key of the completion', () => {
+    const out = fromEnv({
+        AI_SERVE_COMPLETION_BASE_URL: 'http://127.0.0.1:11434/v1',
+        AI_SERVE_COMPLETION_API_KEY: 'local-key',
+    });
+    assert.deepEqual(out.completionBackends, [
+        { baseURL: 'http://127.0.0.1:11434/v1', apiKey: 'local-key' },
+    ]);
+    // The list of the pool is the JSON of the environment.
+    const list = fromEnv({
+        AI_SERVE_COMPLETION_BACKENDS: JSON.stringify([{ baseURL: 'https://ghost.test/v1', env: 'GHOST_KEY' }]),
+    });
+    assert.equal(list.completionBackends[0].env, 'GHOST_KEY');
+});
+
 test('the environment keeps the OPENAI names as a fallback', () => {
   const out = fromEnv({ OPENAI_BASE_URL: 'https://example.test/v1', OPENAI_MODEL: 'other/model' });
   assert.equal(out.baseURL, 'https://example.test/v1');
@@ -149,10 +164,39 @@ test('the gateway switches of the model are on by default and validated', () => 
   assert.throws(() => validateConfig({ ...defaults, parallelToolCalls: 'yes' }), /parallelToolCalls/);
 });
 
+test('the completion may have its own endpoint and its own key', () => {
+    assert.deepEqual(defaults.completionBackends, []);
+    const config = {
+        ...defaults,
+        completionBackends: [{ baseURL: 'http://127.0.0.1:11434/v1', apiKey: 'local-key' }],
+    };
+    assert.doesNotThrow(() => validateConfig(config));
+    assert.throws(
+        () => validateConfig({ ...config, completionBackends: [{ baseURL: 'not a url' }] }),
+        /completionBackends/,
+    );
+    assert.throws(
+        () => validateConfig({ ...config, completionBackends: [{ baseURL: 'https://x.test/v1', nope: 1 }] }),
+        /completionBackends/,
+    );
+    // The key of the pool is a secret too: the redact hides it.
+    const out = redactConfig(config);
+    assert.ok(!out.completionBackends[0].apiKey.includes('local-key'));
+});
+
+test('the completion guard is bounded by the configuration and validated', () => {
+  assert.equal(defaults.completion.maxConcurrent, 4);
+  assert.equal(defaults.completion.timeoutMs, 30_000);
+  assert.throws(() => validateConfig({ ...defaults, completion: { ...defaults.completion, maxConcurrent: 0 } }), /completion\.maxConcurrent/);
+  assert.throws(() => validateConfig({ ...defaults, completion: { ...defaults.completion, timeoutMs: -1 } }), /completion\.timeoutMs/);
+});
+
 test('the starter config is a JSON object', () => {
   const parsed = JSON.parse(defaultConfigText());
   assert.equal(typeof parsed.model, 'string');
   assert.ok(Array.isArray(parsed.backends));
+  // The pool of the completion is there for the operator to fill.
+  assert.ok(Array.isArray(parsed.completionBackends));
 });
 
 /**

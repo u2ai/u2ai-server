@@ -235,7 +235,8 @@ The order of the sources: the defaults, then `~/.ai-serve/config.json`, then the
   "server": { "host": "127.0.0.1", "port": 0, "approve": "ask" },
   "tools": { "allowWrite": true, "allowTerminal": true, "browser": true },
   "browser": { "engine": "auto", "viewport": { "width": 1440, "height": 900 } },
-  "completion": { "enabled": true, "model": "group:small" },
+  "completion": { "enabled": true, "model": "group:small", "maxConcurrent": 4, "timeoutMs": 30000 },
+  "completionBackends": [],
   "mcp": { "enabled": true, "transport": "stdio" },
   "roles": {
     "default": { "model": null, "effort": null },
@@ -247,6 +248,31 @@ The order of the sources: the defaults, then `~/.ai-serve/config.json`, then the
 `approve` is the question of the server before it runs a tool: `ask` (every time), `read`,
 `write` or `all`. `tools.allowWrite: false` makes the service read-only,
 `tools.allowTerminal: false` turns the terminal off.
+
+The completion bridge (`completion`) is bounded so a storm of tab-completion requests or a
+slow/failed network cannot take the server down: `maxConcurrent` limits the requests that
+run at once (4 by default; the rest get an empty text), `timeoutMs` aborts one request that
+takes too long (30 s by default), and a failed request — a refusal of the API, a network
+error or a crash of the completion thread — answers with an empty text instead of throwing.
+`completion.enabled: false` turns the bridge off. The WebSocket and HTTP completion sockets
+abort their requests when the editor cancels them or goes away.
+
+The ghost text may live on **another gateway than the agent**: a local model server, another
+account of the same provider, a proxy of the office. `completionBackends` names those
+hosts and their keys — the same shape as the list of the house
+(`{ baseURL, apiKey?, env?, headers?, body?, supports? }`), and the key may live in the
+environment: the entry names the variable in `env`. An empty list (the default) means the
+hosts of the house answer the ghost text too. The hosts of the completion are used as they
+are: a local server needs no key at all, and a list that is named wins over the list of the
+house — the ghost text goes where the operator told it to go.
+
+```json
+"completion": { "model": "deepseek/deepseek-v4.1-flash" },
+"completionBackends": [
+  { "baseURL": "http://127.0.0.1:11434/v1", "apiKey": "local-key" },
+  { "baseURL": "https://routerai.ru/api/v1", "env": "ROUTERAI_API_KEY" }
+]
+```
 
 The gateway switches of the model (`structuredOutputs`, `includeReasoning`, `toolChoice`,
 `parallelToolCalls`) are on by default: RouterAI names `structured_outputs` and
@@ -386,6 +412,8 @@ answers — the first place of the path, and the next one when its work is done:
 | `AI_SERVE_BACKENDS` | The list of the backends as a JSON array. |
 | `AI_SERVE_PORT`, `AI_SERVE_HOST`, `AI_SERVE_APPROVE` | The port, the interface and the question of the server. |
 | `AI_SERVE_COMPLETION`, `AI_SERVE_MCP`, `AI_SERVE_MCP_TRANSPORT` | The switches of the completion bridge and of the MCP server. |
+| `AI_SERVE_COMPLETION_BASE_URL`, `AI_SERVE_COMPLETION_API_KEY` | The endpoint and the key of the ghost text — its own gateway. |
+| `AI_SERVE_COMPLETION_BACKENDS` | The list of the hosts of the ghost text as a JSON array. |
 
 ---
 

@@ -26,7 +26,14 @@ const config = workerData?.config ?? null;
 /** The client of the API of this thread, made on the first request. */
 let clientPromise = null;
 const client = () => {
-    if (!clientPromise) clientPromise = createClient({ config: config ?? {}, env: process.env });
+    if (!clientPromise) {
+        clientPromise = createClient({ config: config ?? {}, env: process.env })
+            .catch((error) => {
+                // A client that could not be made is not cached: the next request asks again.
+                clientPromise = null;
+                throw error;
+            });
+    }
     return clientPromise;
 };
 
@@ -62,8 +69,10 @@ port?.on('message', async (message) => {
         port?.postMessage({ type: 'completion', id, text: String(out?.text ?? '') });
     } catch (error) {
         if (controller.signal.aborted) return;
-        port?.postMessage({ type: 'error', id, message: error?.message ?? String(error) });
+        try {
+            port?.postMessage({ type: 'error', id, message: error?.message ?? String(error) });
+        } catch { /* the parent is gone */ }
     } finally {
-        if (id) pending.delete(id);
+        if (pending.get(id) === controller) pending.delete(id);
     }
 });

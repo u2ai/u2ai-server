@@ -89,6 +89,15 @@ export function fromEnv(env = process.env) {
   // --- completion -----------------------------------------------------------
   if (env.AI_SERVE_COMPLETION === '0' || env.AI_SERVE_COMPLETION === 'false') set(['completion', 'enabled'], false);
   if (env.AI_SERVE_COMPLETION === '1' || env.AI_SERVE_COMPLETION === 'true') set(['completion', 'enabled'], true);
+  const completionBackends = backendList(env.AI_SERVE_COMPLETION_BACKENDS);
+  if (completionBackends) {
+    set(['completionBackends'], completionBackends);
+  } else if (env.AI_SERVE_COMPLETION_BASE_URL) {
+    // One endpoint and one key for the ghost text: the shortcut of the house.
+    const entry = { baseURL: env.AI_SERVE_COMPLETION_BASE_URL };
+    if (env.AI_SERVE_COMPLETION_API_KEY) entry.apiKey = env.AI_SERVE_COMPLETION_API_KEY;
+    set(['completionBackends'], [entry]);
+  }
 
   // --- MCP ------------------------------------------------------------------
   if (env.AI_SERVE_MCP === '0' || env.AI_SERVE_MCP === 'false') set(['mcp', 'enabled'], false);
