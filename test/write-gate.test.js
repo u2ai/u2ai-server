@@ -138,6 +138,7 @@ test('an empty back response retries with streaming before writing', async () =>
     assert.equal(result.ok, true);
     assert.equal(written, 'const value = 1;');
     assert.deepEqual(client.calls.map((call) => call.stream), [false, true]);
+    assert.ok(client.calls.every((call) => call.includeReasoning === false));
 });
 
 test('an incomplete back response never writes partial content', async () => {

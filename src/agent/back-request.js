@@ -563,6 +563,9 @@ export async function runBackRequest({
             schema: null,
             effort,
             summary: null,
+            // A narrow file-writing request needs file content, not the gateway's
+            // nonstandard reasoning-text field, which strict providers may reject.
+            includeReasoning: false,
             maxOutputTokens: Number.isSafeInteger(budget) && budget > 0
                 ? budget
                 : writeBudgetFor(model, config, null, estimate),
