@@ -262,6 +262,68 @@ test('the answer of an unknown request is refused', async () => {
   assert.equal(transport.last('error').code, 'bad_request');
 });
 
+test('a holder renews the wait of the server with tool.progress', async () => {
+  const hub = createHub({ token: TOKEN, toolTimeoutMs: 60 });
+  const { runId } = await owner(hub);
+  const { socket, transport } = await client(hub);
+  await hub.receive(socket, { type: 'processing.claim', runId, tools: ['run_command'] });
+  const answer = hub.requestTool(runId, 'run_command', { command: 'npm run deploy' });
+  const request = transport.last('tool.request');
+  // The command runs longer than the first wait: the progress frames keep it alive.
+  for (let i = 0; i < 3; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await hub.receive(socket, { type: 'tool.progress', requestId: request.requestId });
+  }
+  await hub.receive(socket, { type: 'tool.result', requestId: request.requestId, output: 'done', summary: 'ran' });
+  const result = await answer;
+  assert.equal(result.output, 'done');
+});
+
+test('a late answer for a settled request is ignored, not an error', async () => {
+  const hub = createHub({ token: TOKEN, toolTimeoutMs: 30 });
+  const { runId } = await owner(hub);
+  const holder = await client(hub);
+  await hub.receive(holder.socket, { type: 'processing.claim', runId, tools: ['run_command'] });
+  const answer = hub.requestTool(runId, 'run_command', { command: 'long' });
+  const request = holder.transport.last('tool.request');
+  const failure = answer.then(() => null, (error) => error);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.match(String((await failure)?.message), /in time/);
+  // The tool finished after the wait was over: its result is not a stranger.
+  await hub.receive(holder.socket, {
+    type: 'tool.result', requestId: request.requestId, output: 'late', summary: 'late',
+  });
+  assert.equal(holder.transport.of('error').length, 0, 'the late result must not be an error');
+  // A truly foreign id is still refused.
+  await hub.receive(holder.socket, { type: 'tool.result', requestId: 'stranger', output: 'x', summary: 'y' });
+  assert.equal(holder.transport.last('error').code, 'bad_request');
+});
+
+test('an approve after the question is settled is ignored', async () => {
+  let decision = null;
+  const hub = createHub({
+    token: TOKEN,
+    onStart: async (run) => {
+      decision = await hub.requestApproval(run.id, { name: 'write_file' }, undefined);
+      hub.finish(run.id, 'completed', 0);
+    },
+  });
+  const { socket, transport } = await client(hub);
+  await hub.receive(socket, { type: 'start', command: 'run', prompt: 'write' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const request = transport.last('approval.request');
+  // The run ends while the question is open: the question is settled as `abort`.
+  hub.finish(hub.runs.keys().next().value, 'cancelled', 130);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(decision, 'abort');
+  // The user clicks the card a moment later: the answer is quiet, not an error.
+  await hub.receive(socket, { type: 'approve', requestId: request.requestId, decision: 'yes' });
+  assert.equal(transport.of('error').length, 0, 'the late answer must not be an error');
+  // A foreign id is still refused.
+  await hub.receive(socket, { type: 'approve', requestId: 'nope', decision: 'yes' });
+  assert.equal(transport.last('error').code, 'bad_request');
+});
+
 test('the server runs the tool that nobody holds', async () => {
   const hub = createHub({ token: TOKEN });
   const root = await tempProject();

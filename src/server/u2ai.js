@@ -102,6 +102,58 @@ export function createHub({
     const runs = new Map();
     /** @type {Map<string, { runId: string, ownerId: string, kind: string, resolve: Function }>} */
     const pending = new Map();
+    /**
+     * The requests that are already settled: answered, timed out, aborted or dropped
+     * with their holder. A late `tool.result` — a command that finished after the wait
+     * of the server was over — is a normal race of a long call, not a mistake of the
+     * client: the hub recognises its own id and ignores the frame instead of answering
+     * with an error that the panel would show as a failure of the run.
+     * @type {Map<string, number>}
+     */
+    const settled = new Map();
+    /** How many settled ids are remembered, and for how long. */
+    const SETTLED_LIMIT = 512;
+    const SETTLED_TTL_MS = 10 * 60_000;
+
+    /**
+     * Remember a request that is settled, so a late answer is ignored.
+     * @param {string} requestId
+     * @returns {void}
+     * @ai.hint pure
+     */
+    function rememberSettled(requestId) {
+        const id = String(requestId ?? '');
+        if (!id) return;
+        const at = Date.now();
+        // Delete first: a repeated id moves to the end, so the map stays ordered by age.
+        settled.delete(id);
+        settled.set(id, at);
+        while (settled.size > SETTLED_LIMIT) {
+            const oldest = settled.keys().next().value;
+            settled.delete(oldest);
+        }
+        for (const [key, stamp] of settled) {
+            if (at - stamp <= SETTLED_TTL_MS) break;
+            settled.delete(key);
+        }
+    }
+
+    /**
+     * Was this request settled recently?
+     * @param {string} requestId
+     * @returns {boolean}
+     * @ai.hint pure
+     */
+    function isSettled(requestId) {
+        const id = String(requestId ?? '');
+        if (!id || !settled.has(id)) return false;
+        const stamp = settled.get(id);
+        if (Date.now() - stamp > SETTLED_TTL_MS) {
+            settled.delete(id);
+            return false;
+        }
+        return true;
+    }
     /** @type {Map<string, Array<{ name: string, description: string, parameters: object, client: string, tool: string }>>} */
     const clientTools = new Map();
     /**
@@ -310,6 +362,7 @@ export function createHub({
         for (const waiter of waiters) waiter.reject(abortError());
         for (const [requestId, item] of [...pending]) {
             if (item.runId !== runId) continue;
+            rememberSettled(requestId);
             if (item.kind === 'approval') item.resolve('abort');
             else if (item.kind === 'question') item.resolve(null);
             else if (item.kind === 'tool') item.resolve(new Error('The run is over.'));
@@ -413,6 +466,7 @@ export function createHub({
              * @ai.hint pure
              */
             const done = (value) => {
+                rememberSettled(requestId);
                 pending.delete(requestId);
                 signal?.removeEventListener('abort', onAbort);
                 resolve(value);
@@ -550,6 +604,7 @@ export function createHub({
         for (const [requestId, item] of [...pending]) {
             if (item.kind !== 'tool' && item.kind !== 'client-tool') continue;
             if (item.holderId !== socket.id) continue;
+            rememberSettled(requestId);
             item.resolve(new Error('The holder of the tool is gone.'));
             pending.delete(requestId);
         }
@@ -753,6 +808,8 @@ export function createHub({
                 return control(socket, frame);
             case 'processing.claim':
                 return claim(socket, frame);
+            case 'tool.progress':
+                return toolProgress(socket, frame);
             case 'tool.result':
                 return toolResult(socket, frame);
             case 'tools.register':
@@ -909,6 +966,7 @@ export function createHub({
             const done = (error, value) => {
                 if (settled) return;
                 settled = true;
+                rememberSettled(requestId);
                 pending.delete(requestId);
                 signal?.removeEventListener('abort', onAbort);
                 clearTimeout(timer);
@@ -917,11 +975,29 @@ export function createHub({
             };
             /** @returns {void} */
             const onAbort = () => done(abortError());
-            const timer = setTimeout(() => {
-                done(new Error(`The holder of the tool ${name} did not answer in time.`));
-            }, timeoutMs);
-            timer.unref?.();
-            pending.set(requestId, { runId, holderId, kind: 'tool', resolve: done });
+            // The wait is renewable: a holder that is working sends `tool.progress` and
+            // the timer starts again. A command of minutes is not cut off at the first
+            // threshold of the wait.
+            let timer = null;
+            const arm = () => {
+                if (settled) return;
+                clearTimeout(timer);
+                timer = setTimeout(() => {
+                    done(new Error(`The holder of the tool ${name} did not answer in time.`));
+                }, timeoutMs);
+                timer.unref?.();
+            };
+            arm();
+            pending.set(requestId, {
+                runId,
+                holderId,
+                kind: 'tool',
+                resolve: done,
+                /** The holder says it is still working: the wait starts again. */
+                touch: () => {
+                    if (!settled) arm();
+                },
+            });
             if (signal) signal.addEventListener('abort', onAbort, { once: true });
             // The request carries the name **without** the prefix of the client: the
             // editor published the tool under its own name, and it finds its own
@@ -1016,6 +1092,7 @@ export function createHub({
             const done = (error, value) => {
                 if (settled) return;
                 settled = true;
+                rememberSettled(requestId);
                 pending.delete(requestId);
                 clearTimeout(timer);
                 if (error) reject(error);
@@ -1032,6 +1109,25 @@ export function createHub({
     }
 
     /**
+     * The holder of a tool says it is still working on the request.
+     *
+     * The wait of the server for a holder is renewed, not ended: a command of the editor
+     * that runs for minutes sends this frame now and then, and the server keeps waiting.
+     * A frame of a request that is already settled is ignored — it is a race of the same
+     * kind as a late result, not a mistake of the client.
+     * @param {object} socket
+     * @param {object} frame
+     * @returns {void}
+     * @ai.hint pure
+     */
+    function toolProgress(socket, frame) {
+        const item = typeof frame.requestId === 'string' ? pending.get(frame.requestId) : null;
+        if (!item || (item.kind !== 'tool' && item.kind !== 'client-tool')) return;
+        if (item.holderId !== socket.id) return;
+        item.touch?.();
+    }
+
+    /**
      * The answer of the holder of a tool.
      * @param {object} socket
      * @param {object} frame
@@ -1041,7 +1137,12 @@ export function createHub({
     function toolResult(socket, frame) {
         const item = typeof frame.requestId === 'string' ? pending.get(frame.requestId) : null;
         if (!item || (item.kind !== 'tool' && item.kind !== 'client-tool')) {
-            send(socket, errorFrame('bad_request', 'The requestId is unknown.'));
+            // A result that comes after the wait of the server was over — or after the
+            // run ended — is the normal end of a long call: the hub knows its id and
+            // ignores the frame. Only a truly foreign id is refused.
+            if (!isSettled(frame.requestId)) {
+                send(socket, errorFrame('bad_request', 'The requestId is unknown.'));
+            }
             return;
         }
         if (item.holderId !== socket.id) {
@@ -1155,7 +1256,13 @@ export function createHub({
     function control(socket, frame) {
         const item = typeof frame.requestId === 'string' ? pending.get(frame.requestId) : null;
         if (!item) {
-            send(socket, errorFrame('bad_request', 'The requestId is unknown.'));
+            // An answer that arrives after the run is over — or after the question was
+            // already settled — is a normal race: the user clicked a card of a run that
+            // has just ended. The hub remembers its own ids and ignores the frame; the
+            // panel is not shown an error for it.
+            if (!isSettled(frame.requestId)) {
+                send(socket, errorFrame('bad_request', 'The requestId is unknown.'));
+            }
             return;
         }
         if (item.ownerId !== socket.id) {

@@ -1126,3 +1126,16 @@ src/tools/     cache.js context.js filesystem.js suggest.js terminal.js tools.js
 7. Безопасность: `serve.json` в режиме `0600`, токен генерируется сервером, доступ
    к FS ограничен корнем задачи, запись и терминал требуют подтверждения.
 8. Удалённый доступ, SSH и transfer не попадают в v0.3 — это поздние этапы выше.
+
+### The wait for a tool is renewable, and a late answer is quiet (2026-12-21)
+
+- [x] `src/shared/protocol.js` — `FRAME_TYPES` + `tool.progress`; комментарий к
+      `TOOL_REQUEST_TIMEOUT_MS`: ожидание держателя продлевается прогрессом.
+- [x] `src/shared/decoder.js` — `validateFrame` принимает `tool.progress` (нужен `requestId`).
+- [x] `src/server/u2ai.js` — `settled` (ограниченный по размеру и TTL, 10 мин):
+      `rememberSettled` / `isSettled`; `requestTool` и `callClientTool` продлевают таймер
+      по `tool.progress` (`touch`), `toolProgress`; `toolResult` и `control` игнорируют
+      поздний ответ для уже закрытого id (чужой id по-прежнему `bad_request`).
+- [x] `test/processing.test.js` — 3 теста: `tool.progress` продлевает ожидание, поздний
+      `tool.result` для закрытого запроса тихий, поздний `approve` после конца прогона тихий.
+- [x] README (EN): «The wait of the server for a tool».

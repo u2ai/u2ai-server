@@ -127,6 +127,10 @@ export function validateFrame(frame) {
             return validateComplete(frame);
         case 'processing.claim':
             return validateClaim(frame);
+        case 'tool.progress': {
+            if (!textOf(frame.requestId).trim()) return fail('bad_request', 'The tool.progress frame needs a requestId.');
+            return { ok: true, frame };
+        }
         case 'tool.result':
             return validateToolResult(frame);
         case 'cancel': {

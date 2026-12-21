@@ -434,7 +434,7 @@ the client sends it in the `hello` frame.
 | The events of a run | `{ "type": "run.event", "runId": "...", "event": { "type": "text.delta", ... } }` |
 | The end of a run | `{ "type": "run.ended", "runId": "...", "status": "completed\|failed\|cancelled", "exitCode": 0 }` |
 | The tools of the processing | `{ "type": "processing.claim", "runId": "...", "tools": [...] }` → `processing.claimed`, `processing.held`, `processing.released` |
-| A tool of a client | `{ "type": "tool.request", "requestId": "...", "name": "...", "args": {...} }` → `{ "type": "tool.result", "requestId": "...", "output": "..." }` |
+| A tool of a client | `{ "type": "tool.request", "requestId": "...", "name": "...", "args": {...} }` → `{ "type": "tool.result", "requestId": "...", "output": "..." }`; while the tool runs the holder sends `{ "type": "tool.progress", "requestId": "..." }` to renew the wait of the server |
 | The tools of a client | `{ "type": "tools.register", "tools": [{ "name": "read_file", "description": "...", "parameters": {...} }] }` → `tools.registered` |
 | A tool of the catalog of a client | server → `{ "type": "tool.call", "requestId": "...", "name": "read_file", "arguments": {...} }` → `{ "type": "tool.result", "requestId": "...", "output": "..." }` |
 
@@ -460,6 +460,21 @@ The events of a run are `text.delta`, `text.done`, `reasoning.delta`, `tool.exec
 The list of the fields of the `start` frame is closed: a field the server does not know is
 an error, not a silence. `background`, `detach` and `job` are refused by name — a run of
 this bus never outlives the socket that started it.
+
+### The wait of the server for a tool
+
+A tool that a client holds — the terminal of the editor, the file system — runs in the
+client, and the server waits for `tool.result`. The wait is 120 seconds by default, and it
+is **renewable**: while the tool runs, the holder sends `{ "type": "tool.progress",
+"requestId": "..." }` and the timer starts again. A command of minutes (a deploy, a build)
+is therefore not cut off at the first threshold.
+
+The requests that are already settled — answered, timed out, aborted, or dropped with the
+holder — are remembered for a while (`settled` in the hub, bounded and expired). A late
+`tool.result`, `approve` or `answer` for such an id is ignored instead of being answered
+with `"The requestId is unknown."`: a long command that finishes after the wait was over, or
+a card clicked a moment after the run ended, is a normal race, not a mistake of the client.
+A truly foreign id is still refused with `bad_request`.
 
 The token is made by the server (`randomBytes(32)`), it is not a flag, and it is written
 into `serve.json` with the mode `0600`:

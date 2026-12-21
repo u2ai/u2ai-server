@@ -46,8 +46,10 @@ export const MAX_COMPLETION_FRAME_BYTES = 65_536;
 /**
  * How long the server waits for the answer of the holder of a tool.
  *
- * A holder that never answers must not hold the run forever: the request fails and the
- * run goes on.
+ * A holder that is working sends `tool.progress` with the id of the request, and the wait
+ * is renewed: a command that runs for minutes is not cut off at the threshold of the first
+ * wait. A holder that never answers — or that died in the middle of the work — must not
+ * hold the run forever: the request fails and the run goes on.
  */
 export const TOOL_REQUEST_TIMEOUT_MS = 120_000;
 
@@ -114,7 +116,7 @@ export const REJECTED_START_FIELDS = Object.freeze(['background', 'detach', 'job
 /** The frames a client may send. */
 export const FRAME_TYPES = Object.freeze([
     'hello', 'start', 'input', 'approve', 'answer', 'complete', 'cancel', 'subscribe', 'unsubscribe', 'ping',
-    'processing.claim', 'tool.result', 'tools.register', 'resume', 'model',
+    'processing.claim', 'tool.progress', 'tool.result', 'tools.register', 'resume', 'model',
 ]);
 
 /**
