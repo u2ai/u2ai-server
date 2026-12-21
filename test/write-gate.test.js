@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createServerAgent } from '../src/server/agent.js';
+import { applyHunks, hunksOf, hasHunkHeaders } from '@u2ai/shared/fs-file-state';
 import {
     BACK_REQUEST_LIMIT,
     WRITE_READY_NAME,
@@ -213,6 +214,24 @@ test('a back request writes a new file whole, and answers with the new state', a
     }
 });
 
+test('a unified diff hunk replaces the lines and keeps the rest', () => {
+    const text = 'one\ntwo\nthree\nfour\n';
+    const hunks = hunksOf('@@ -2,2 +2,2 @@\n two\n-three\n+THREE\n');
+    assert.equal(applyHunks(text, hunks), 'one\ntwo\nTHREE\nfour\n');
+});
+
+test('a patch keeps CRLF and the final newline', () => {
+    const text = 'one\r\ntwo\r\nthree\r\n';
+    assert.equal(applyHunks(text, [{ from: 2, to: 2, text: 'TWO' }]), 'one\r\nTWO\r\nthree\r\n');
+});
+
+test('a single-line header and a deletion are applied', () => {
+    assert.equal(applyHunks('a\nb\nc\n', hunksOf('@@ 2 @@\nB')), 'a\nB\nc\n');
+    assert.equal(applyHunks('a\nb\nc\n', hunksOf('@@ 2-2 @@\n')), 'a\nc\n');
+    assert.equal(hasHunkHeaders('@@ 2-2 @@\nx'), true);
+    assert.equal(hasHunkHeaders('one line'), false);
+});
+
 test('a back request of an existing file patches the lines and keeps the rest', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-back-patch-'));
     try {
@@ -378,6 +397,83 @@ test('the gate holds the writing tools until write_ready, then opens them for th
         for (const call of client.calls.slice(0, 3)) {
             assert.ok(!call.input.some((item) => item.role === 'user' && JSON.stringify(item.content).includes('## How to write')));
         }
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('write_ready patches an existing file through the gate and keeps the rest', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-gate-patch-'));
+    try {
+        await writeFile(path.join(dir, 'a.txt'), 'one\ntwo\nthree\n', 'utf8');
+        const client = fakeClient([
+            withCalls('', [{
+                name: 'write_ready',
+                arguments: { path: 'a.txt', prompt: 'make two 22', how: 'patch', from: 2, to: 2 },
+            }]),
+            answerOf('@@ 2-2 @@\nconst two = 22;'),
+            answerOf('done'),
+        ]);
+        const events = [];
+        const hub = realHub();
+        hub.publish = (runId, event) => { events.push(event); };
+        hub.runTool = async (runId, name, args) => {
+            const { executeToolRequest } = await import('../src/tools/tools.js');
+            return await executeToolRequest(name, args, { root: dir, approve: 'all' });
+        };
+        const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: dir });
+        await agent.start(
+            { id: 'run-patch', cwd: dir, controller: new AbortController() },
+            { type: 'start', command: 'run', prompt: 'edit the file', cwd: dir },
+        );
+        // The narrow request sees the numbered lines of the file: the server really read it.
+        const narrow = client.calls[1].input[0].content[0].text;
+        assert.match(narrow, /1\| one/);
+        assert.match(narrow, /2\| two/);
+        const result = events.find((event) => event.type === 'back.result');
+        assert.equal(result.ok, true);
+        assert.equal(result.mode, 'patch');
+        assert.deepEqual(result.edits, [{ startLine: 2, endLine: 2, text: 'const two = 22;' }]);
+        assert.equal(await readFile(path.join(dir, 'a.txt'), 'utf8'), 'one\nconst two = 22;\nthree\n');
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('a back request refuses to overwrite a file that changed on disk after it was read', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-gate-race-'));
+    try {
+        const file = path.join(dir, 'a.txt');
+        await writeFile(file, 'one\ntwo\nthree\n', 'utf8');
+        const client = fakeClient([
+            withCalls('', [{
+                name: 'write_ready',
+                arguments: { path: 'a.txt', prompt: 'make two 22', how: 'patch', from: 2, to: 2 },
+            }]),
+            async () => {
+                // The user edits the file while the narrow model call is in flight.
+                await writeFile(file, 'one\ntwo changed by the user\nthree\n', 'utf8');
+                return answerOf('@@ 2-2 @@\nconst two = 22;');
+            },
+            answerOf('done'),
+        ]);
+        const events = [];
+        const hub = realHub();
+        hub.publish = (runId, event) => { events.push(event); };
+        hub.runTool = async (runId, name, args) => {
+            const { executeToolRequest } = await import('../src/tools/tools.js');
+            return await executeToolRequest(name, args, { root: dir, approve: 'all' });
+        };
+        const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: dir });
+        await agent.start(
+            { id: 'run-race', cwd: dir, controller: new AbortController() },
+            { type: 'start', command: 'run', prompt: 'edit the file', cwd: dir },
+        );
+        const result = events.find((event) => event.type === 'back.result');
+        assert.equal(result.ok, false);
+        assert.match(result.error, /changed on disk/);
+        // The user's edit is kept.
+        assert.equal(await readFile(file, 'utf8'), 'one\ntwo changed by the user\nthree\n');
     } finally {
         await rm(dir, { recursive: true, force: true });
     }

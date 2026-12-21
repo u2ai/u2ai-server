@@ -31,7 +31,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { parseResponse, textPart } from '@u2ai/shared/openai-responses';
-import { applyHunks, hunksOf, fragmentOf, stateBlock } from '@u2ai/shared/fs-file-state';
+import { applyHunks, hasHunkHeaders, hunksOf, fragmentOf, stateBlock } from '@u2ai/shared/fs-file-state';
 import { writeBudgetFor } from '@u2ai/shared/model';
 import { resolveInside } from './access.js';
 import { webRulesText } from './web.js';
@@ -46,8 +46,8 @@ export const WRITE_READY_NAMES = Object.freeze([WRITE_READY_NAME, 'ready_write']
 /** How many back requests one run may make. */
 export const BACK_REQUEST_LIMIT = 3;
 
-/** How many characters of the existing file go into the narrow request. */
-const EXISTING_LIMIT = 32 * 1024;
+/** The largest file the server keeps in memory to apply a patch to. */
+const BASE_LIMIT = 8 * 1024 * 1024;
 
 /** The ceiling of a piece of the file that goes to the model under a patch. */
 const REGION_LIMIT = 24 * 1024;
@@ -71,8 +71,8 @@ export const WRITE_READY_SPEC = Object.freeze({
     description: 'WRITE GATE — not delegation. Call this exact tool name (alias `ready_write`) after the inspection to unlock your own file-writing and action tools on the next turn. It writes no files by itself and starts no other agent. '
         + 'You may name `outputTokens`: how many output tokens the write is expected to take — it sizes the budget of the write. '
         + 'You may name `purpose`: what this write is for, in your own words ("a dialog that pairs a device", "a card grid of the home screen") — the run brings the standards of that purpose with the write. '
-        + 'You may name `path` and `prompt` together to create a new file in a narrow request. Existing files are not overwritten through this path: read them and use a targeted edit instead. '
-        + 'Name `how: "patch"` with the optional `from` and `to` lines when the file already exists and only a part of it changes: the model answers with the changed lines only and the server applies them.',
+        + 'You may name `path` and `prompt` together and the run writes that file for you in a narrow request without tools: a new file is written whole; an existing file is patched (only the changed lines are answered and applied to the rest of the file, which is sent to the model as numbered lines). '
+        + 'Use `how: "patch"` with `from` and `to` when only a part of an existing file changes and you know the lines: the server shows the model that region only. The answer format of a patch is `@@ from-to @@` followed by the new text of those lines, or a standard unified diff.',
     parameters: {
         type: 'object',
         properties: {
@@ -94,7 +94,7 @@ export const WRITE_READY_SPEC = Object.freeze({
             },
             how: {
                 type: 'string',
-                description: 'How the write will be done: `whole` for the whole file, `patch` for a piece of an existing file. The server picks the patch automatically when the file exists.',
+                description: 'How the write will be done: `whole` for a new file, `patch` for an existing file. A new file is always written whole; an existing file is always patched.',
             },
             from: {
                 type: 'integer',
@@ -116,7 +116,7 @@ export const WRITE_READY_SPEC = Object.freeze({
 export const WRITE_GATE_NOTE = [
     '## The write gate',
     'Before writing files or running commands, inspect the project with the read tools. When you are ready to act, call `write_ready` (alias `ready_write`) — alone or together with your reads; it opens the writing and command tools for your next turn.',
-    'The cheapest way to write a file is a back request: call `write_ready` with `path` and `prompt` (and `purpose`, `outputTokens`; `how: "patch"` with `from`/`to` when the file exists and only a part changes) — the server asks the model for the text of the file in a narrow request without tools, applies it and writes it to the disk, and answers with the new state of the file (or the unchanged file and the reason when it failed). The text of the file never passes through your context.',
+    'The cheapest way to write a file is a back request: call `write_ready` with `path` and `prompt` (and `purpose`, `outputTokens`; `how: "patch"` with `from`/`to` when the file exists and only a part changes) — the server asks the model for the text of the file in a narrow request without tools, applies it and writes it to the disk, and answers with the new state of the file (or the unchanged file and the reason when it failed). The text of the file never passes through your context. A new file is written whole; an existing file is patched: the model answers with `@@ from-to @@` line ranges (or a unified diff), never with the whole file.',
     'After the gate is open, write the remaining files in one turn (several calls together), then verify the result (build, checks, the page in the browser).',
 ].join('\n');
 
@@ -124,7 +124,7 @@ export const WRITE_GATE_NOTE = [
 export const WRITE_CRAFT = [
     '## How to write',
     '- **The files are yours to write.** Writing, patching and formatting the ordinary files of the project is the work you were given: do it, do not ask for permission.',
-    '- **Back requests create new files only.** For existing files, read their current contents and use a targeted edit; never replace the file with a fragment.',
+    '- **Back requests are for whole new files and for patches of existing ones.** A new file (`path` + `prompt`) is written whole. An existing file is patched: pass `how: "patch"` with `from`/`to` of the place (or read the numbered lines yourself) — the model gets that region of the file and answers with `@@ from-to @@` and the changed lines. If a patch fails, read the exact lines of the file and use `replace_in_file` — never replace a whole existing file with a fragment.',
     '- **Write the remaining files in one turn.** Several `write_file` / `replace_in_file` calls in one turn are allowed and cheaper than one turn per file.',
     '- **The file is finished.** No placeholder, no "the rest is left as an exercise", no empty function that only repeats its comment, no TODO. A file that cannot be finished is not written: say in the report what is missing.',
     '- **Change only what has to change.** Never rewrite a whole file to change one line: use `replace_in_file`, or a back request with `how: "patch"` and the lines of the place.',
@@ -284,10 +284,10 @@ export async function existingText(root, path = '') {
     try {
         const { abs } = await resolveInside(root, rel, { allowRoot: false });
         const bytes = await readFile(abs);
-        const text = bytes.toString('utf8');
-        return text.length > EXISTING_LIMIT
-            ? `${text.slice(0, EXISTING_LIMIT)}\n\n(the file is longer than this: ${text.length} characters)`
-            : text;
+        if (bytes.length > BASE_LIMIT) return '';
+        // The whole text: a patch is applied to this copy and written back, so a cut copy
+        // would cut the file. The model receives only the region of it (see `regionOf`).
+        return bytes.toString('utf8');
     } catch {
         // The file is not there yet: a normal case, not a failure.
         return '';
@@ -321,6 +321,12 @@ export function backRequestInstructions({ path = '', kind = null, craft = '', gu
             '- Begin the answer with the range of the lines you replace: `@@ 12-18 @@`, and',
             '  then the new text of those lines. Several ranges are allowed: one `@@` header',
             '  per range, the ranges in the order of the file.',
+            '- The line numbers are the numbers shown in the file above (the numbers of the',
+            '  file, not of the piece). Replace a range with the complete new text of that',
+            '  range; to add lines, include them in the new text of the range, and to delete',
+            '  lines, answer with the header and no text under it.',
+            '- A standard unified diff (`@@ -12,3 +12,4 @@` with ` `, `-` and `+` lines) is',
+            '  accepted too: the lines marked ` ` and `-` must be the exact lines of the file.',
             '- The host applies the ranges to the file: the lines you did not name stay as',
             '  they are. Do not answer with the whole file — only with the changed lines.',
         );
@@ -351,7 +357,9 @@ export function backRequestInput({ path = '', prompt = '', current = '', mode = 
             const region = regionOf(current, { from, to });
             lines.push('', '## The file as it is now');
             if (region.cut) {
-                lines.push('', `(the file is longer than this: it has ${region.total} lines, and only the first ${region.to} are shown)`);
+                lines.push('', `(the file is longer than this: it has ${region.total} lines, and only the lines ${region.from}-${region.to} are shown)`);
+            } else if (!region.whole) {
+                lines.push('', `(only the lines ${region.from}-${region.to} of ${region.total} are shown; the line numbers are the numbers of the file)`);
             }
             lines.push('', 'The lines of the file, with their numbers:');
             const width = String(region.to).length;
@@ -519,7 +527,19 @@ export async function runBackRequest({
         mode: mode.mode,
         edits,
         state: previous
-            ? stateBlock({ path: rel, text: previous, title: 'The file as it is (unchanged)' })
+            ? stateBlock({
+                path: rel,
+                text: previous,
+                ...(from > 0
+                    ? {
+                        fragment: fragmentOf(previous, {
+                            from: Math.max(1, from - REGION_CONTEXT),
+                            to: Math.max(from, to || from) + REGION_CONTEXT,
+                        }),
+                    }
+                    : {}),
+                title: 'The file as it is (unchanged)',
+            })
             : '',
     });
     if (!rel || !ask) {
@@ -532,7 +552,10 @@ export async function runBackRequest({
     const guides = await purposeGuides(said, { path: rel });
     const craft = writeCraftText({ path: rel });
     const current = typeof currentText === 'string' ? currentText : await existingText(root, rel);
-    const patch = mode.mode === 'patch' || (mode.mode === 'whole' && Boolean(current));
+    const patch = Boolean(current) && (mode.mode === 'patch' || mode.mode === 'whole');
+    // The region the model is shown: the whole file when it fits, the asked lines with
+    // context, or the head of a big file. A hunk must stay in the shown lines: the model
+    // must not rewrite lines it has not seen (it may read them with a range first).
     const region = patch ? regionOf(current, { from, to }) : null;
     const instructions = backRequestInstructions({
         path: rel,
@@ -591,18 +614,40 @@ export async function runBackRequest({
         const error = parsed.refusal ? `The model refused: ${parsed.refusal}` : 'The model answered with no text of the file.';
         return failed(error, '', current);
     }
-    if (patch && !/^@@\s*\d+\s*-\s*\d+\s*@@\s*$/m.test(content)) {
-        return failed('The patch has no explicit line ranges; the file was not changed. Use a targeted replacement after reading the file.', '', current);
+    if (patch && !hasHunkHeaders(content)) {
+        return failed('The patch has no explicit line ranges; the file was not changed. Answer with `@@ from-to @@` headers and the new text of those lines, or use `replace_in_file` after reading the file.', '', current);
     }
     const hunks = patch ? hunksOf(content) : null;
     if (hunks) {
-        const ordered = [...hunks].sort((a, b) => a.from - b.from);
+        const total = String(current ?? '').split(/\r?\n/).length;
+        const fileLines = String(current ?? '').split(/\r?\n/);
+        const ordered = [...hunks].sort((a, b) => (a.from - b.from) || (a.to - b.to));
         for (let i = 0; i < ordered.length; i++) {
             const h = ordered[i];
-            if (!Number.isSafeInteger(h.from) || !Number.isSafeInteger(h.to)
-                || h.from < region.from || h.to > region.to || h.from > h.to
-                || (i > 0 && h.from <= ordered[i - 1].to)) {
-                return failed('The patch has invalid, overlapping or unseen line ranges; the file was not changed.', '', current);
+            // An insertion (a unified diff with an old count of 0) has `to = from - 1`.
+            const insertion = h.insert === true;
+            const badRange = !Number.isSafeInteger(h.from) || !Number.isSafeInteger(h.to)
+                || h.from < 1 || h.from > total + 1
+                || (insertion ? h.to !== h.from - 1 : (h.to < h.from || h.to > total));
+            if (badRange) {
+                return failed(`The patch names the lines ${h.from}-${h.to}, but the file has ${total} lines; the file was not changed. Use the line numbers shown in the file.`, '', current);
+            }
+            if (region && (h.from < region.from || h.to > region.to) && !(insertion && h.from === region.to + 1)) {
+                return failed(`The patch names the lines ${h.from}-${h.to}, but the model was shown only the lines ${region.from}-${region.to} of ${total}; the file was not changed. Pass \`from\`/\`to\` of the place to change, or read that part of the file first.`, '', current);
+            }
+            if (i > 0) {
+                const prev = ordered[i - 1];
+                const prevInsertion = prev.insert === true;
+                const overlap = (h.from <= prev.to) || (insertion && prevInsertion && h.from === prev.from) || (prevInsertion && h.from === prev.from);
+                if (overlap) {
+                    return failed(`The patch has overlapping line ranges (${prev.from}-${prev.to} and ${h.from}-${h.to}); the file was not changed.`, '', current);
+                }
+            }
+            if (Array.isArray(h.old) && h.old.length) {
+                const actual = fileLines.slice(h.from - 1, h.from - 1 + h.old.length);
+                if (actual.length !== h.old.length || actual.some((line, index) => line !== h.old[index])) {
+                    return failed(`The patch does not fit the file at the lines ${h.from}-${h.from + h.old.length - 1}: the old lines differ from the file; the file was not changed. Use the current text of the file.`, '', current);
+                }
             }
         }
     }

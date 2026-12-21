@@ -214,10 +214,10 @@ export const TOOL_SPECS = Object.freeze({
         category: 'write',
         group: 'fs',
         risk: 'medium',
-        description: 'Replace a fragment of a file. The fragment must be unique, unless all is true.',
+        description: 'Replace a fragment of a file. The fragment must be unique, unless all is true. The search with other line endings or another indentation than the file is matched when the result is unambiguous; the file keeps its line endings. The old version is kept in the backup directory.',
         parameters: schema({
             path: str('The path of the file, relative to the working directory.'),
-            search: str('The text to replace.'),
+            search: str('The text to replace — the exact lines as the file has them.'),
             replacement: str('The text to put instead.'),
             all: bool('Replace every occurrence. The default is false.'),
         }, ['all']),
@@ -1295,7 +1295,11 @@ export async function executeToolRequest(name, args = {}, {
         // текстом — и не читает файл снова. Файл другой машины сюда не относится: его
         // состояние лежит не на этом диске.
         const state = WRITE_TOOLS.has(tool) && !tool.startsWith('ssh_') && typeof args?.path === 'string' && args.path.trim()
-            ? await stateOf(root, args.path, 'The file as it is')
+            ? await stateOf(root, args.path, 'The file as it is', {
+                // A failed replacement shows the place the model wanted to change, not
+                // only the head of the file: the exact text is there.
+                anchor: String(args.search ?? args.replacement ?? '').split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? '',
+            })
             : '';
         return fail(error?.message ?? String(error), null, state);
     }

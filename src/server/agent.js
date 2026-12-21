@@ -31,7 +31,7 @@
 import { createClient } from '@u2ai/shared/openai-client';
 import { parseResponse, textPart, imagePart } from '@u2ai/shared/openai-responses';
 import { writeBudgetFor } from '@u2ai/shared/model';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { TOOL_NAMES, TOOL_SPECS, toolAllowed, toolDefinitions } from '../tools/tools.js';
 import { signRun } from './publish.js';
 import { createRunLog } from './runlog.js';
@@ -994,10 +994,31 @@ export function createServerAgent({
         try {
             const { abs } = await resolveInside(rootDir, String(rel ?? ''), { allowRoot: false });
             const bytes = await readFile(abs);
-            if (bytes.length > 2 * 1024 * 1024) return '';
-            return bytes.toString('utf8');
+            if (bytes.length > 2 * 1024 * 1024) {
+                return { exists: true, text: '', tooBig: true };
+            }
+            return { exists: true, text: bytes.toString('utf8'), tooBig: false };
         } catch {
-            return '';
+            // The file is not there yet: a normal case for a back request that creates it.
+            return { exists: false, text: '', tooBig: false };
+        }
+    };
+
+    /**
+     * The same file as it is on the disk right now: a patch is computed against the copy
+     * the model saw, and a file that changed in the meantime must not be overwritten.
+     *
+     * @param {string} rootDir
+     * @param {string} rel
+     * @returns {Promise<string|null>}
+     * @ai.hint io
+     */
+    const diskTextNow = async (rootDir, rel) => {
+        try {
+            const { abs } = await resolveInside(rootDir, String(rel ?? ''), { allowRoot: false });
+            return (await readFile(abs)).toString('utf8');
+        } catch {
+            return null;
         }
     };
 
@@ -1057,22 +1078,38 @@ export function createServerAgent({
         if (back.wanted && state.backRequests < BACK_REQUEST_LIMIT) {
             state.backRequests += 1;
             const mode = howOf(back.how);
-            const previous = await currentTextOf(base, back.path);
+            const current = await currentTextOf(base, back.path);
+            const previous = current.text;
+            const existed = current.exists;
             const budget = writeBudgetFor(state.model, config, null, back.estimate ?? gate.estimate);
-            emit(run, observer, {
-                type: 'back.request',
-                callId,
-                path: back.path,
-                prompt: back.prompt,
-                purpose: gate.purpose || null,
-                mode: mode.mode,
-                from: back.from || null,
-                to: back.to || null,
-                maxOutputTokens: budget,
-            });
-            const client = await api().catch(() => null);
-            const proxy = await mcpProxy();
-            backDone = await runBackRequest({
+            if (current.tooBig) {
+                backDone = {
+                    ok: false,
+                    path: back.path,
+                    content: '',
+                    bytes: 0,
+                    answer: '',
+                    error: 'The file is bigger than 2 MiB; the server does not rewrite a file of that size through a back request. Use `replace_in_file` with the exact fragment.',
+                    mode: mode.mode,
+                    edits: null,
+                    state: '',
+                };
+            } else {
+                emit(run, observer, {
+                    type: 'back.request',
+                    callId,
+                    path: back.path,
+                    prompt: back.prompt,
+                    purpose: gate.purpose || null,
+                    mode: mode.mode,
+                    from: back.from || null,
+                    to: back.to || null,
+                    maxOutputTokens: budget,
+                });
+            }
+            const client = backDone ? null : await api().catch(() => null);
+            const proxy = backDone ? null : await mcpProxy();
+            if (!backDone) backDone = await runBackRequest({
                 client,
                 config,
                 model: state.model ?? (typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : model ?? config?.model ?? null),
@@ -1092,25 +1129,38 @@ export function createServerAgent({
                 // **The write goes through the same road as a tool call.** When the editor
                 // holds the tool of the file system (the bus with a client), the editor
                 // writes through the VSCode API; otherwise the server writes the file.
-                write: async (rel, content) => {
-                    // Back requests cannot safely compare-and-swap open editor buffers.
-                    // Never overwrite an existing file through this path.
-                    if (previous || await stat((await resolveInside(base, rel, { allowRoot: false })).abs).then(() => true).catch((error) => {
-                        if (error?.code === 'ENOENT') return false;
-                        throw error;
-                    })) {
-                        throw new Error('Back requests cannot overwrite existing files safely. Read the current file and use a targeted edit instead.');
+                write: async (rel, content, options = {}) => {
+                    // **A patch is computed against the file the model was shown.** The
+                    // file on the disk must still be that file: a file changed in the
+                    // meantime (by the user or by another tool) is not overwritten — the
+                    // model is told to read it again and repeat the change.
+                    const now = await diskTextNow(base, rel);
+                    if (existed) {
+                        if (now === null) {
+                            throw new Error('The file disappeared while the patch was being prepared; nothing was written. Read the directory and write it again.');
+                        }
+                        if (now !== previous) {
+                            throw new Error('The file changed on disk while the patch was being prepared; nothing was written. Read the file again and repeat the change.');
+                        }
+                    } else if (now !== null) {
+                        throw new Error('The file already exists on the disk; a back request that creates a file does not overwrite it. Read the file and use a targeted edit.');
                     }
+                    const patchMode = existed && options?.mode === 'patch';
                     // **The file system of the editor first.** In a session of the protocol
                     // with the file system of the client, the editor writes through its own
                     // API (the unsaved buffers and the undo of the editor stay in the game).
                     if (typeof state.writer === 'function') {
-                        throw new Error('Back-request creation is unavailable for this editor; use its file tools instead.');
+                        await state.writer(rel, content);
+                        return patchMode ? `edited ${rel}` : `wrote ${rel}`;
                     }
                     // On the bus the editor holds `write_file` (the editor claimed it), so
                     // the call goes to the editor through the VSCode API; with no holder
                     // the server writes the file itself with its own gate.
-                    const answer = await hub.runTool(run.id, 'write_file', { path: rel, content, overwrite: false }, {
+                    const answer = await hub.runTool(run.id, 'write_file', {
+                        path: rel,
+                        content,
+                        overwrite: existed,
+                    }, {
                         root: base,
                         config,
                         signal,
@@ -1125,7 +1175,7 @@ export function createServerAgent({
             });
             if (backDone.ok) {
                 state.cache.clear();
-                changes.push({ op: previous ? (backDone.mode === 'patch' ? 'edit' : 'overwrite') : 'create', path: backDone.path });
+                changes.push({ op: existed ? (backDone.mode === 'patch' ? 'edit' : 'overwrite') : 'create', path: backDone.path });
             }
             if (sink && changes.length) sink.push(...changes);
             emit(run, observer, {
