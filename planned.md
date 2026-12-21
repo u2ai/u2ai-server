@@ -1139,3 +1139,42 @@ src/tools/     cache.js context.js filesystem.js suggest.js terminal.js tools.js
 - [x] `test/processing.test.js` — 3 теста: `tool.progress` продлевает ожидание, поздний
       `tool.result` для закрытого запроса тихий, поздний `approve` после конца прогона тихий.
 - [x] README (EN): «The wait of the server for a tool».
+
+### The stronger write: an escalated back request and the context of the write (2026-12-21)
+
+> **Повод:** фазная запись писала сложный файл той же моделью, что и весь прогон, и без
+> контекста: узкий запрос видел только файл (или его кусок) и `prompt` главного агента —
+> ни задачи, ни шага плана, ни правил проекта, ни соседних файлов, с которыми новый код
+> обязан совпасть.
+
+- [x] `src/config/defaults.js`, `validate.js` — раздел `write`: `escalate`, `model`, `effort`,
+      `complexKinds`, `complexLines`, `complexWords`, `context`, `contextFiles`, `contextBytes`;
+      стартовый конфиг несёт раздел; валидация с русскими сообщениями.
+- [x] `src/agent/back-request.js` — `strongerModelFor` (следующий член семейства `modelFamilies`
+      в стиле имени модели прогона: `gpt-6.1-terra` → `gpt-6.2-sol`, `openai/...` остаётся
+      `openai/...`; `write.model` перекрывает), `hardnessOfWrite` (вид файла + длина или слова
+      сложности), `writeModelFor` (`model: "stronger"` / конкретный id / авто-эскалация /
+      отключение `write.escalate`), `writeContextOf`; `write_ready` принимает `model` и
+      `context`; `runBackRequest` получает `runModel`, `task`, `planStep`, `recentChanges`,
+      возвращает `model`, `escalated`, `contextFiles`; `backRequestAnswer` называет модель.
+- [x] `src/agent/write-context.js` (новый) — `collectWriteContext`: задача прогона, шаг плана,
+      слова главного агента, `AGENTS.md`, связанные файлы (импорты `@use`/`import`/`src`,
+      соседи по имени без расширения, файлы рядом, ссылающиеся на цель, например разметка
+      для стилей), изменённые в прогоне файлы; всё читается через `resolveInside`, секреты и
+      бинарные файлы отбрасываются, размер ограничен.
+- [x] `src/server/agent.js` — `writeGate` выбирает модель (`writeModelFor`), усилие
+      (`backRequestEffort`: `write.effort`, иначе усилие прогона, а для эскалации не `none`,
+      а минимум `low`), передаёт контекст (задача кадра, активный шаг плана, `state.changedFiles`),
+      события `back.request`/`back.result` несут `model`, `escalated`, `reason`, `contextFiles`;
+      ответ гейта говорит, какая модель писала.
+- [x] `test/write-gate.test.js` — 6 новых тестов: `backRequestOf` читает `model`/`context`;
+      сильнее модель семейства в обоих стилях имени; эскалация по длине/словам/явному запросу и
+      её отключение; контекст (задача, шаг, правила, импорты, соседи, вызывающие файлы);
+      `runBackRequest` шлёт контекст и сообщает модель; гейт сам эскалирует для длинного SCSS и
+      по `model: "stronger"` (остальной прогон остаётся на своей модели).
+- [x] Проверено вживую на **epicai** (не routerai): `gpt-6.1-terra` → `gpt-6.2-sol` для
+      `_hero.scss` (86 строк), в запрос ушли задача, контекст, `AGENTS.md`, `main.scss` и
+      `Hero.astro`; ответ модели применился патчем.
+- [x] Расширение (`src/agent/protocol.mjs`, `index.mjs`) — `write`-сообщение несёт `model`,
+      `escalated`, `reason`; `test/agent.test.js` проверяет маппинг.
+- [x] README (EN): «The stronger write (phased write, escalation)».

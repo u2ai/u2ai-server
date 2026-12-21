@@ -274,6 +274,49 @@ house — the ghost text goes where the operator told it to go.
 ]
 ```
 
+### The stronger write (phased write, escalation)
+
+A run with writing tools is gated: `write_ready` (alias `ready_write`) opens the writing
+tools for the next turn and, with `path` + `prompt`, makes a **back request** — a narrow
+model call without tools that writes the whole new file or answers a patch (`@@ from-to @@`
+hunks or a unified diff; an existing file is always patched, and the file on the disk must
+still be the one the model was shown — a changed file is not overwritten).
+
+The narrow write may be answered by a **stronger model than the run**:
+
+- `write_ready` accepts `model: "stronger"` (the next member of the family of the run model:
+  `openai/gpt-6.1-terra` → `openai/gpt-6.2-sol`; the naming style of the run model is kept —
+  a gateway with bare ids gets `gpt-6.2-sol`) or a concrete model id for that one write;
+- `write.escalate` (default `true`) lets the server pick the stronger model by itself for a
+  hard write: a file of one of `write.complexKinds` at least `write.complexLines` lines long,
+  or a prompt/purpose naming one of `write.complexWords`;
+- `write.model` pins the model of the stronger write (`null` = the family ladder), `write.effort`
+  pins its effort (`null` = the effort of the run; an escalated write does not take `none`,
+  it gets at least `low` when the run is on `none`);
+- the rest of the run stays on its own model; the event `back.request` / `back.result` names
+  the `model`, `escalated` and `reason`.
+
+`write_ready` also accepts `context` — what the writer must know about the place and cannot
+see in the file. The server adds, with `write.context` (default `true`): the task of the
+run, the active step of the plan, the rules of the project (`AGENTS.md`), the related files
+(the imports of the file, its siblings by base name, and the files around that reference
+it — the markup of a stylesheet, the entry that imports a module) and the files already
+changed in the run (`write.contextFiles`, `write.contextBytes`).
+
+```json
+"write": {
+  "escalate": true,
+  "model": null,
+  "effort": null,
+  "complexKinds": ["scss", "sass", "css", "less", "svelte", "vue", "astro", "tsx", "jsx"],
+  "complexLines": 80,
+  "complexWords": ["complex", "refactor", "rewrite", "migrate", "animation", "grid", "layout"],
+  "context": true,
+  "contextFiles": 4,
+  "contextBytes": 12000
+}
+```
+
 The gateway switches of the model (`structuredOutputs`, `includeReasoning`, `toolChoice`,
 `parallelToolCalls`) are on by default: RouterAI names `structured_outputs` and
 `include_reasoning` among the parameters of the model, and the reasoning text reaches the

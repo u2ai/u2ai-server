@@ -314,6 +314,18 @@ export function validateConfig(config) {
   validateBackendList(c.backends, 'backends', fail);
   validateBackendList(c.completionBackends, 'completionBackends', fail);
   validateModelBackends(c.modelsBackends, fail);
+  if (!isRecord(c.write)) fail('write должен быть объектом');
+  for (const key of Object.keys(c.write)) if (!(key in defaults.write)) fail(`write.${key}: неизвестное поле`);
+  if (typeof c.write.escalate !== 'boolean') fail('write.escalate: true | false');
+  if (c.write.model !== null && (typeof c.write.model !== 'string' || !c.write.model.trim())) fail('write.model: строка или null');
+  checkModelRef(c.write.model, 'write.model', fail, c);
+  if (c.write.effort !== null && !ENUMS.reasoningEfforts.includes(c.write.effort)) fail(`write.effort: ${ENUMS.reasoningEfforts.join(' | ')}`);
+  if (!Array.isArray(c.write.complexKinds) || c.write.complexKinds.some((item) => typeof item !== 'string' || !item.trim())) fail('write.complexKinds: массив непустых строк');
+  if (!Array.isArray(c.write.complexWords) || c.write.complexWords.some((item) => typeof item !== 'string' || !item.trim())) fail('write.complexWords: массив непустых строк');
+  if (!(Number.isSafeInteger(c.write.complexLines) && c.write.complexLines > 0)) fail('write.complexLines: целое > 0');
+  if (typeof c.write.context !== 'boolean') fail('write.context: true | false');
+  if (!(Number.isSafeInteger(c.write.contextFiles) && c.write.contextFiles >= 0)) fail('write.contextFiles: целое >= 0');
+  if (!(Number.isSafeInteger(c.write.contextBytes) && c.write.contextBytes > 0)) fail('write.contextBytes: целое > 0');
   if (!isRecord(c.fallback)) fail('fallback должен быть объектом');
   if (typeof c.fallback.enabled !== 'boolean') fail('fallback.enabled: true | false');
   if (c.fallback.models !== undefined) {

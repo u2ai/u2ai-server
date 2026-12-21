@@ -53,6 +53,7 @@ import {
     purposeBlock,
     purposeGuides,
     runBackRequest,
+    writeModelFor,
 } from '../agent/back-request.js';
 import { createToolProxy } from '../client/proxy.js';
 import {
@@ -787,6 +788,7 @@ export function createServerAgent({
         },
         cache: new Map(),
         backRequests: 0,
+        changedFiles: [],
         turn: 0,
         model: null,
         effort: null,
@@ -1029,6 +1031,27 @@ export function createServerAgent({
     };
 
     /**
+     * The effort of one back request: the config `write.effort` wins; a stronger model
+     * does not take the `none` of the run when its ladder has a real level — a hard write
+     * gets the model's floor (at least `low`), unless the operator pinned the effort.
+     *
+     * @param {object|null} state
+     * @param {object|null} frame
+     * @param {{ escalated?: boolean }} chosen
+     * @returns {string|null}
+     * @ai.hint pure
+     */
+    const backRequestEffort = (state, frame, chosen) => {
+        const pinned = typeof config?.write?.effort === 'string' && config.write.effort.trim()
+            ? config.write.effort.trim()
+            : null;
+        if (pinned) return pinned;
+        const runEffort = state?.effort ?? frame?.effort ?? null;
+        if (!chosen?.escalated) return runEffort;
+        return runEffort && runEffort !== 'none' ? runEffort : 'low';
+    };
+
+    /**
      * Handle a call of the write gate: open the gate, bring the craft and the guides of the
      * purpose, and — when `path` and `prompt` are given — make the back request.
      *
@@ -1081,7 +1104,27 @@ export function createServerAgent({
             const current = await currentTextOf(base, back.path);
             const previous = current.text;
             const existed = current.exists;
-            const budget = writeBudgetFor(state.model, config, null, back.estimate ?? gate.estimate);
+            // **The model of the write.** A hard file (a long stylesheet or component, a
+            // word of complexity in the task) or the explicit `model: "stronger"` of the
+            // main agent is written by the stronger model of the family of the run model;
+            // the rest of the run stays on its own model.
+            const runModel = state.model ?? (typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : model ?? config?.model ?? null);
+            const activeStep = state.plan?.enabled
+                ? (state.plan.steps.find((step) => step.id === state.plan.activeId) ?? null)
+                : null;
+            const chosen = writeModelFor({
+                runModel,
+                requested: back.model,
+                stronger: back.stronger,
+                path: back.path,
+                prompt: back.prompt,
+                purpose: gate.purpose,
+                current: previous,
+                config,
+                effort: state.effort ?? frame?.effort ?? null,
+            });
+            const writeModel = chosen.model ?? runModel;
+            const budget = writeBudgetFor(writeModel, config, null, back.estimate ?? gate.estimate);
             if (current.tooBig) {
                 backDone = {
                     ok: false,
@@ -1093,6 +1136,9 @@ export function createServerAgent({
                     mode: mode.mode,
                     edits: null,
                     state: '',
+                    model: writeModel,
+                    escalated: chosen.escalated,
+                    contextFiles: [],
                 };
             } else {
                 emit(run, observer, {
@@ -1105,6 +1151,10 @@ export function createServerAgent({
                     from: back.from || null,
                     to: back.to || null,
                     maxOutputTokens: budget,
+                    model: writeModel,
+                    escalated: chosen.escalated,
+                    reason: chosen.reason || null,
+                    stronger: back.stronger === true,
                 });
             }
             const client = backDone ? null : await api().catch(() => null);
@@ -1112,8 +1162,9 @@ export function createServerAgent({
             if (!backDone) backDone = await runBackRequest({
                 client,
                 config,
-                model: state.model ?? (typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : model ?? config?.model ?? null),
-                effort: state.effort ?? frame?.effort ?? null,
+                model: writeModel,
+                runModel,
+                effort: backRequestEffort(state, frame, chosen),
                 path: back.path,
                 prompt: back.prompt,
                 purpose: gate.purpose,
@@ -1126,6 +1177,10 @@ export function createServerAgent({
                 current: previous,
                 signal,
                 notify: null,
+                context: back.context,
+                task: typeof frame?.prompt === 'string' ? frame.prompt : '',
+                planStep: activeStep,
+                recentChanges: Array.isArray(state.changedFiles) ? state.changedFiles : [],
                 // **The write goes through the same road as a tool call.** When the editor
                 // holds the tool of the file system (the bus with a client), the editor
                 // writes through the VSCode API; otherwise the server writes the file.
@@ -1176,6 +1231,10 @@ export function createServerAgent({
             if (backDone.ok) {
                 state.cache.clear();
                 changes.push({ op: existed ? (backDone.mode === 'patch' ? 'edit' : 'overwrite') : 'create', path: backDone.path });
+                if (Array.isArray(state.changedFiles) && !state.changedFiles.includes(backDone.path)) {
+                    state.changedFiles.push(backDone.path);
+                    if (state.changedFiles.length > 12) state.changedFiles.splice(0, state.changedFiles.length - 12);
+                }
             }
             if (sink && changes.length) sink.push(...changes);
             emit(run, observer, {
@@ -1188,8 +1247,25 @@ export function createServerAgent({
                 error: backDone.error ?? null,
                 edits: Array.isArray(backDone.edits) ? backDone.edits : null,
                 state: typeof backDone.state === 'string' ? backDone.state.slice(0, 24000) : '',
+                model: writeModel,
+                escalated: chosen.escalated,
+                reason: chosen.reason || null,
+                contextFiles: Array.isArray(backDone.contextFiles) ? backDone.contextFiles : [],
             });
-            summaryParts.push(backDone.ok ? `wrote ${backDone.path}` : `back request failed: ${backDone.error ?? 'unknown error'}`);
+            summaryParts.push(backDone.ok
+                ? `wrote ${backDone.path}${chosen.escalated ? ` (by ${writeModel})` : ''}`
+                : `back request failed: ${backDone.error ?? 'unknown error'}`);
+            if (backDone) {
+                let output = gate.estimate === null
+                    ? 'Write-ready. The writing tools are open for the next turn: write the files in one turn, several calls together. A back request writes a file for you in a separate narrow request of its own.'
+                    : `Write-ready. The writing tools are open for the next turn, and the write is budgeted at ${gate.budget} tokens. Write the files in one turn, several calls together. A back request writes a file for you in a separate narrow request with that budget.`;
+                if (gate.purpose) output += ` The purpose of the write is «${gate.purpose}».`;
+                if (backDone.model && backDone.model !== runModel) {
+                    output += ` The write was answered by the stronger model ${backDone.model}${chosen.reason ? ` (${chosen.reason})` : ''}.`;
+                }
+                output += ' ' + backRequestAnswer(backDone);
+                return result(true, output, summaryParts.join('; '), changes);
+            }
         } else if (gate.purpose) {
             gate.guides = await purposeGuides(gate.purpose, { path: '' }).catch(() => '');
         }
@@ -1197,9 +1273,7 @@ export function createServerAgent({
             ? 'Write-ready. The writing tools are open for the next turn: write the files in one turn, several calls together. A back request writes a file for you in a separate narrow request of its own.'
             : `Write-ready. The writing tools are open for the next turn, and the write is budgeted at ${gate.budget} tokens. Write the files in one turn, several calls together. A back request writes a file for you in a separate narrow request with that budget.`;
         if (gate.purpose) output += ` The purpose of the write is «${gate.purpose}».`;
-        if (backDone) {
-            output += ' ' + backRequestAnswer(backDone);
-        } else if (back.wanted) {
+        if (!backDone && back.wanted) {
             output += ` The back request was not made: ${BACK_REQUEST_LIMIT} requests per run are the limit. Write the file yourself with \`write_file\`.`;
             summaryParts.push('back request limit reached');
         }
@@ -1406,6 +1480,11 @@ export function createServerAgent({
             } else if (answer?.ok && isActionToolName(name, state.catalog)) {
                 // The world changed: the remembered reads are stale.
                 state.cache.clear();
+                const changedPath = typeof args?.path === 'string' && args.path.trim() ? args.path.trim() : '';
+                if (changedPath && Array.isArray(state.changedFiles) && !state.changedFiles.includes(changedPath)) {
+                    state.changedFiles.push(changedPath);
+                    if (state.changedFiles.length > 12) state.changedFiles.splice(0, state.changedFiles.length - 12);
+                }
             }
         }
         return finish(answer);

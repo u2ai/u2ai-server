@@ -115,6 +115,38 @@ export const defaults = {
   /** Per-model host lists: { "<model>": [{ baseURL, apiKey?, prefix?, vendor?, suffix?, type? }] }. */
   modelsBackends: {},
   /**
+   * The strong write: a back request (the narrow call that writes one file) may be answered
+   * by a stronger model than the run — the next member of the family of the run model
+   * (`modelFamilies`: `openai/gpt-6.1-terra` → `openai/gpt-6.2-sol`), or the model the
+   * main agent names (`write_ready` with `model: "stronger"` or a concrete id).
+   *
+   * The main agent may always ask for the stronger model by name (`model: "stronger"`);
+   * `escalate: true` lets the server pick it by itself when the write looks hard: a file
+   * of one of `complexKinds`, long enough or asked in words of complexity. The context
+   * of the write (the task, the step of the plan, the rules of the project, the related
+   * files) travels with the request (`context: false` turns that off).
+   */
+  write: {
+    /** Pick the stronger model automatically for a hard write. */
+    escalate: true,
+    /** The model of the stronger write: null = the next member of the family of the run model. */
+    model: null,
+    /** The effort of the stronger write: null = the effort of the run. */
+    effort: null,
+    /** The kinds of files a write of which is worth the stronger model. */
+    complexKinds: ['scss', 'sass', 'css', 'less', 'svelte', 'vue', 'astro', 'tsx', 'jsx'],
+    /** A file at least this many lines long is a hard write. */
+    complexLines: 80,
+    /** Words of the purpose or of the prompt that make a write hard. */
+    complexWords: ['complex', 'refactor', 'rewrite', 'migrate', 'animation', 'keyframes', 'grid', 'layout', 'responsive', 'theme', 'design system', 'architecture', 'optimize', 'optimise'],
+    /** Send the context of the write (task, step, rules, related files) with the request. */
+    context: true,
+    /** The most related files that go with the request. */
+    contextFiles: 4,
+    /** The largest text of the context, in bytes. */
+    contextBytes: 12_000,
+  },
+  /**
    * Model fallback: when a model fails, the next one of the chain answers instead.
    * `models` maps a model to the models to try after it; the key `*` is the chain for every
    * other model.
@@ -426,6 +458,7 @@ export function defaultConfigText() {
       model: defaults.completion.model,
     },
     completionBackends: structuredClone(defaults.completionBackends),
+    write: structuredClone(defaults.write),
     modelFamilies: structuredClone(defaults.modelFamilies),
     modelGroups: structuredClone(defaults.modelGroups),
     mcp: {

@@ -25,10 +25,15 @@ import {
     backRequestOf,
     contentOf,
     existingText,
+    hardnessOfWrite,
     howOf,
     regionOf,
     runBackRequest,
+    strongerModelFor,
+    writeContextOf,
+    writeModelFor,
 } from '../src/agent/back-request.js';
+import { collectWriteContext, importsOf } from '../src/agent/write-context.js';
 
 /** A response of the model in the shape of the Responses API. */
 function answerOf(text) {
@@ -116,6 +121,140 @@ test('a back request is wanted only with both a path and a prompt', () => {
     assert.equal(backRequestOf({ prompt: 'do it' }).wanted, false);
     assert.equal(backRequestOf({ path: 'a.js', prompt: 'x', outputTokens: -1, from: 5, to: 2 }).estimate, null);
     assert.equal(backRequestOf({ path: 'a.js', prompt: 'x', from: 5, to: 2 }).to, 0);
+    // The stronger model and the context of the write are read from the same call.
+    const stronger = backRequestOf({ path: 'a.scss', prompt: 'the hero styles', model: 'stronger', context: 'the markup uses .hero' });
+    assert.equal(stronger.stronger, true);
+    assert.equal(stronger.model, '');
+    assert.equal(stronger.context, 'the markup uses .hero');
+    const named = backRequestOf({ path: 'a.scss', prompt: 'x', model: 'openai/gpt-6.2-sol' });
+    assert.equal(named.stronger, false);
+    assert.equal(named.model, 'openai/gpt-6.2-sol');
+});
+
+test('the stronger model is the next member of the family of the run model, in its naming style', () => {
+    const config = {
+        modelFamilies: { gpt: ['openai/gpt-6.1-terra', 'openai/gpt-6.2-sol'] },
+    };
+    assert.equal(strongerModelFor('openai/gpt-6.1-terra', config), 'openai/gpt-6.2-sol');
+    // The gateway names the models bare: the stronger one is bare too.
+    assert.equal(strongerModelFor('gpt-6.1-terra', config), 'gpt-6.2-sol');
+    // The last member of the family has no next one.
+    assert.equal(strongerModelFor('openai/gpt-6.2-sol', config), null);
+    assert.equal(strongerModelFor('vendor/unknown', config), null);
+    // The config may pin the model of the stronger write.
+    assert.equal(strongerModelFor('openai/gpt-6.1-terra', { ...config, write: { model: 'family:gpt' } }), 'openai/gpt-6.1-terra');
+});
+
+test('a hard write asks for the stronger model; a small one stays on the run model', () => {
+    const config = {
+        modelFamilies: { gpt: ['openai/gpt-6.1-terra', 'openai/gpt-6.2-sol'] },
+        write: { escalate: true, complexKinds: ['scss', 'svelte'], complexLines: 10, complexWords: ['animation'] },
+    };
+    // The main agent named the stronger model.
+    const named = writeModelFor({ runModel: 'openai/gpt-6.1-terra', stronger: true, config });
+    assert.equal(named.model, 'openai/gpt-6.2-sol');
+    assert.equal(named.escalated, true);
+    // A long SCSS file is hard by itself.
+    const long = writeModelFor({ runModel: 'openai/gpt-6.1-terra', path: 'src/styles/_hero.scss', prompt: 'add the layout', current: Array.from({ length: 30 }, () => '.a {}').join('\n'), config });
+    assert.equal(long.model, 'openai/gpt-6.2-sol');
+    assert.equal(long.escalated, true);
+    assert.match(long.reason, /scss/);
+    // A word of complexity makes a write hard.
+    const worded = writeModelFor({ runModel: 'openai/gpt-6.1-terra', path: 'src/Hero.svelte', prompt: 'add the scroll animation', current: '<div/>', config });
+    assert.equal(worded.model, 'openai/gpt-6.2-sol');
+    // A small file and a plain task stay on the model of the run.
+    const small = writeModelFor({ runModel: 'openai/gpt-6.1-terra', path: 'src/util.js', prompt: 'add a guard', current: 'const a = 1;\n', config });
+    assert.equal(small.model, 'openai/gpt-6.1-terra');
+    assert.equal(small.escalated, false);
+    // A concrete model id for this one write.
+    const concrete = writeModelFor({ runModel: 'openai/gpt-6.1-terra', requested: 'openai/gpt-6.2-sol', config });
+    assert.equal(concrete.model, 'openai/gpt-6.2-sol');
+    assert.equal(concrete.escalated, true);
+    // The config may switch the automatic escalation off.
+    const off = writeModelFor({ runModel: 'openai/gpt-6.1-terra', path: 'src/_hero.scss', prompt: 'animation', current: 'a\n'.repeat(30), config: { ...config, write: { ...config.write, escalate: false } } });
+    assert.equal(off.model, 'openai/gpt-6.1-terra');
+    // A model without a stronger relative stays itself.
+    const alone = writeModelFor({ runModel: 'vendor/solo', stronger: true, config });
+    assert.equal(alone.model, 'vendor/solo');
+    assert.equal(alone.escalated, false);
+    assert.deepEqual(hardnessOfWrite({ path: 'a.md', prompt: 'write a note', current: 'x', config }).hard, false);
+});
+
+test('the context of a write carries the task, the step, the rules and the related files', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-write-ctx-'));
+    try {
+        await mkdir(path.join(dir, 'src', 'styles'), { recursive: true });
+        await mkdir(path.join(dir, 'src', 'components'), { recursive: true });
+        await writeFile(path.join(dir, 'AGENTS.md'), 'Use the design tokens of the project.\n', 'utf8');
+        await writeFile(path.join(dir, 'src', 'styles', '_tokens.scss'), ':root { --color-accent: gold; }\n', 'utf8');
+        await writeFile(path.join(dir, 'src', 'styles', '_hero.scss'), '.hero { color: var(--color-accent); }\n', 'utf8');
+        await writeFile(path.join(dir, 'src', 'components', 'Hero.astro'), '<section class="hero">Hero</section>\n', 'utf8');
+        await writeFile(path.join(dir, 'src', 'components', 'Hero.scss'), '@use "../styles/tokens";\n.hero { padding: 1rem; }\n', 'utf8');
+        assert.deepEqual(importsOf('@use "../styles/tokens";\nimport x from "./x.js";\n<img src="a.png">'), ['../styles/tokens', './x.js', 'a.png']);
+        const ctx = await collectWriteContext({
+            root: dir,
+            rel: 'src/components/Hero.scss',
+            task: 'restyle the hero with the gold accent',
+            planStep: { id: 'styles', title: 'Restyle the hero', files: ['src/components/Hero.scss'] },
+            context: 'The hero lives in Hero.astro and uses the classes hero__title.',
+            config: { home: null, write: { contextFiles: 4, contextBytes: 8000 } },
+        });
+        assert.match(ctx.text, /## The task of the run/);
+        assert.match(ctx.text, /restyle the hero with the gold accent/);
+        assert.match(ctx.text, /## The step of the plan/);
+        assert.match(ctx.text, /Restyle the hero/);
+        assert.match(ctx.text, /The hero lives in Hero\.astro/);
+        assert.match(ctx.text, /## The rules of the project/);
+        assert.match(ctx.text, /design tokens/);
+        assert.match(ctx.text, /## Related files/);
+        assert.match(ctx.text, /--color-accent/);
+        assert.match(ctx.text, /Hero\.astro/);
+        assert.ok(ctx.files.includes('src/styles/_tokens.scss'));
+        assert.ok(ctx.files.includes('src/components/Hero.astro'));
+        // The explicit context is kept without the gathered one when the config turns it off.
+        const only = await writeContextOf({ root: dir, rel: 'src/components/Hero.scss', context: 'just this', config: { write: { context: false } } });
+        assert.equal(only.text, 'just this');
+        assert.deepEqual(only.files, []);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('a back request sends the context of the write and reports the model that answered', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-back-ctx-'));
+    try {
+        await writeFile(path.join(dir, 'a.scss'), '.hero {\n  color: red;\n}\n', 'utf8');
+        const client = fakeClient([answerOf('@@ 2-2 @@\n  color: var(--color-accent);')]);
+        const result = await runBackRequest({
+            client,
+            config: {},
+            model: 'openai/gpt-6.2-sol',
+            runModel: 'openai/gpt-6.1-terra',
+            path: 'a.scss',
+            prompt: 'use the accent token',
+            how: 'patch',
+            from: 2,
+            to: 2,
+            root: dir,
+            task: 'restyle the hero',
+            context: 'the token is --color-accent',
+            planStep: { id: 'styles', title: 'Restyle the hero' },
+            write: async () => 'ok',
+        });
+        assert.equal(result.ok, true);
+        assert.equal(result.model, 'openai/gpt-6.2-sol');
+        assert.equal(result.escalated, true);
+        const input = client.calls[0].input[0].content[0].text;
+        assert.match(input, /## The task of the run/);
+        assert.match(input, /restyle the hero/);
+        assert.match(input, /--color-accent/);
+        assert.match(input, /## The step of the plan/);
+        assert.match(input, /Restyle the hero/);
+        const answer = backRequestAnswer(result);
+        assert.match(answer, /by openai\/gpt-6\.2-sol, the stronger model/);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
 });
 
 test('howOf reads the patch aliases and defaults to whole', () => {
@@ -474,6 +613,99 @@ test('a back request refuses to overwrite a file that changed on disk after it w
         assert.match(result.error, /changed on disk/);
         // The user's edit is kept.
         assert.equal(await readFile(file, 'utf8'), 'one\ntwo changed by the user\nthree\n');
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('write_ready asks the stronger model of the family for a hard file and sends the context', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-gate-strong-'));
+    try {
+        await writeFile(path.join(dir, 'AGENTS.md'), 'Use the tokens.\n', 'utf8');
+        await writeFile(path.join(dir, 'hero.scss'), Array.from({ length: 90 }, (_, index) => `.hero__item-${index} { color: red; }`).join('\n') + '\n', 'utf8');
+        const client = fakeClient([
+            withCalls('', [{
+                name: 'write_ready',
+                arguments: { path: 'hero.scss', prompt: 'restyle the hero', how: 'patch', from: 1, to: 1, context: 'the hero lives in Hero.astro' },
+            }]),
+            answerOf('@@ 1-1 @@\n.hero__item-0 { color: var(--color-accent); }'),
+            answerOf('done'),
+        ]);
+        const events = [];
+        const hub = realHub();
+        hub.publish = (runId, event) => { events.push(event); };
+        hub.runTool = async (runId, name, args) => {
+            const { executeToolRequest } = await import('../src/tools/tools.js');
+            return await executeToolRequest(name, args, { root: dir, approve: 'all' });
+        };
+        const config = {
+            model: 'gpt-6.1-terra',
+            modelFamilies: { gpt: ['gpt-6.1-terra', 'gpt-6.2-sol'] },
+            write: { escalate: true, complexKinds: ['scss'], complexLines: 80 },
+        };
+        const agent = createServerAgent({ hub, config, client, root: dir });
+        await agent.start(
+            { id: 'run-strong', cwd: dir, controller: new AbortController() },
+            { type: 'start', command: 'run', prompt: 'restyle the hero', cwd: dir },
+        );
+        // The narrow call is the second request: the stronger model, with the context.
+        const narrow = client.calls[1];
+        assert.equal(narrow.model, 'gpt-6.2-sol');
+        const text = narrow.input[0].content[0].text;
+        assert.match(text, /## The task of the run/);
+        assert.match(text, /restyle the hero/);
+        assert.match(text, /## The rules of the project/);
+        assert.match(text, /the hero lives in Hero\.astro/);
+        const request = events.find((event) => event.type === 'back.request');
+        assert.equal(request.model, 'gpt-6.2-sol');
+        assert.equal(request.escalated, true);
+        const result = events.find((event) => event.type === 'back.result');
+        assert.equal(result.ok, true);
+        assert.equal(result.model, 'gpt-6.2-sol');
+        assert.equal(result.escalated, true);
+        const gateOut = client.calls[2].input.find((item) => item.type === 'function_call_output' && item.call_id === 'call_0');
+        assert.match(gateOut.output, /stronger model gpt-6\.2-sol/);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('write_ready with model "stronger" asks the stronger model even for a small file', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-gate-strong-named-'));
+    try {
+        await writeFile(path.join(dir, 'a.js'), 'const a = 1;\n', 'utf8');
+        const client = fakeClient([
+            withCalls('', [{
+                name: 'write_ready',
+                arguments: { path: 'a.js', prompt: 'rename the variable', how: 'patch', from: 1, to: 1, model: 'stronger' },
+            }]),
+            answerOf('@@ 1-1 @@\nconst answer = 1;'),
+            answerOf('done'),
+        ]);
+        const events = [];
+        const hub = realHub();
+        hub.publish = (runId, event) => { events.push(event); };
+        hub.runTool = async (runId, name, args) => {
+            const { executeToolRequest } = await import('../src/tools/tools.js');
+            return await executeToolRequest(name, args, { root: dir, approve: 'all' });
+        };
+        const config = {
+            model: 'gpt-6.1-terra',
+            modelFamilies: { gpt: ['gpt-6.1-terra', 'gpt-6.2-sol'] },
+            write: { escalate: true },
+        };
+        const agent = createServerAgent({ hub, config, client, root: dir });
+        await agent.start(
+            { id: 'run-strong-named', cwd: dir, controller: new AbortController() },
+            { type: 'start', command: 'run', prompt: 'rename a variable', cwd: dir },
+        );
+        assert.equal(client.calls[1].model, 'gpt-6.2-sol');
+        // The rest of the run stays on the model of the run.
+        assert.equal(client.calls[2].model, 'gpt-6.1-terra');
+        const request = events.find((event) => event.type === 'back.request');
+        assert.equal(request.stronger, true);
+        assert.equal(request.escalated, true);
+        assert.equal(await readFile(path.join(dir, 'a.js'), 'utf8'), 'const answer = 1;\n');
     } finally {
         await rm(dir, { recursive: true, force: true });
     }
