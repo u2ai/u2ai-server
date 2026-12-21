@@ -20,6 +20,8 @@ import {
   completionPrompt,
   stripCompletion,
   stripDoubledClosers,
+  stripModelTokens,
+  stripLeadingEchoOfSuffix,
   acceptInsertion,
   fitInsertion,
   completeAtCursor,
@@ -345,6 +347,78 @@ test('the insertion keeps only what the buffer does not hold', () => {
 test('a planning paragraph is not an insertion', () => {
   assert.equal(acceptInsertion('const a = 1;'), 'const a = 1;');
   assert.equal(acceptInsertion('We need to check the cursor and then we should probably write a small helper for it'), '');
+});
+
+test('a note about the completion is not an insertion, and markdown may hold prose', () => {
+  assert.equal(acceptInsertion('Nothing to insert.'), '');
+  assert.equal(acceptInsertion('Empty answer.'), '');
+  assert.equal(acceptInsertion('Empty'), '');
+  assert.equal(acceptInsertion('The text already has ".querySelector(sel);" after the cursor, so nothing is missing.'), '');
+  // Code that happens to be a sentence stays.
+  assert.equal(acceptInsertion('const x = 1;'), 'const x = 1;');
+  assert.equal(acceptInsertion('return arr.filter(x => x > 0).map(x => String(x).padStart(2, "0"));'), 'return arr.filter(x => x > 0).map(x => String(x).padStart(2, "0"));');
+  // A markdown file may legitimately be completed with a sentence.
+  assert.equal(acceptInsertion('The command installs the package.', { language: 'markdown' }), 'The command installs the package.');
+});
+
+test('the special tokens of the model that leaked into the answer are removed', () => {
+  assert.equal(stripModelTokens('\n</｜DSML｜ parameter>'), '\n');
+  assert.equal(stripModelTokens('x<|end|>'), 'x');
+  assert.equal(stripModelTokens('a</antml|'), 'a');
+  assert.equal(stripModelTokens('const x = 1;'), 'const x = 1;');
+});
+
+test('a mid-line insertion drops the character that already follows the cursor', () => {
+  for (const [insertion, before, after, expected] of [
+    ['+', 'const total = a', ' + b;', ''],
+    ['|', 'type Id = string', ' | number;', ''],
+    [',', 'const obj = { a: 1', ', b: 2 };', ''],
+    [')', 'if (ready', ') {', ''],
+    ['&&', 'if (a', ' && b) {', ''],
+    [' ;', 'const value = getValue()', ';', ''],
+    [' ,', 'foo(a', ', b);', ''],
+    ['.message', 'console.log(message', ', value);', ''],
+    ['(message, value)', 'console.log(message', ', value);', ''],
+    ['const total = a + b;', 'const total = a', ' + b;', ''],
+    ['const total = a| + b;', 'const total = a', ' + b;', ''],
+    ['|', 'const total = a', ' + b;', ''],
+  ]) {
+    assert.equal(fitInsertion(insertion, before, after), expected, `${JSON.stringify(insertion)} at ${JSON.stringify(before)}|${JSON.stringify(after)}`);
+  }
+  // Legitimate insertions stay.
+  assert.equal(fitInsertion(' || fallback', 'const v = value', ' || other;'), ' || fallback');
+  assert.equal(fitInsertion('sorted', 'items', 'ById'), 'sorted');
+  assert.equal(fitInsertion('= 2', 'const a =', ' 1;'), '= 2');
+  assert.equal(fitInsertion('true', 'if (ready', ') {'), 'true');
+  // A whitespace-only answer is not an insertion.
+  assert.equal(fitInsertion(' ', 'const a =', ' 1;'), '');
+  // A trailing space at the end of the line does not eat the text of the insertion.
+  assert.equal(fitInsertion(' b;', 'const total = a +', '  '), ' b;');
+});
+
+test('an insertion that breaks the balance of the line is dropped', () => {
+  // The rest of the line already closes the call.
+  assert.equal(fitInsertion(');', 'console.log(message', ', value);'), '');
+  // The insertion opens a quote the line does not close.
+  assert.equal(fitInsertion(": '", 'const x = flag ? one', ' : two;'), '');
+  // A ternary that already has its colon does not take another `?`.
+  assert.equal(fitInsertion('? ', 'const x = flag ? one', ' : two;'), '');
+  // At the end of a line a group may be opened: the next lines close it.
+  assert.equal(fitInsertion('(', 'if (a', ''), '(');
+});
+
+test('the prompt names the rest of the line when the cursor is in the middle', () => {
+  const context = buildCompletionContext({
+    content: 'const total = a + b;\n',
+    cursor: { line: 0, character: 'const total = a'.length },
+  });
+  assert.equal(context.midLine, true);
+  assert.match(context.prompt, /middle of the line/);
+  assert.match(context.prompt, /" \+ b;"/);
+  const end = buildCompletionContext({ content: 'const total = a + b;\n', cursor: { line: 0, character: 20 } });
+  assert.equal(end.midLine, false);
+  assert.doesNotMatch(end.prompt, /middle of the line/);
+  assert.equal(completionPrompt(context).includes('middle of the line'), true);
 });
 
 /**
