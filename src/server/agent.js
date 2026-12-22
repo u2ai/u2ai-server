@@ -1565,7 +1565,8 @@ export function createServerAgent({
             return { reason: 'refused', message: `The model refused: ${String(parsed.refusal).trim()}`, retryable: false };
         }
         const calls = Array.isArray(parsed?.toolCalls) ? parsed.toolCalls : [];
-        if (!String(parsed?.text ?? '').trim() && !calls.length) {
+        const output = Array.isArray(parsed?.raw?.output) ? parsed.raw.output : [];
+        if (!String(parsed?.text ?? '').trim() && !calls.length && !output.length) {
             return { reason: 'empty', message: 'The model answered with no text and no tool calls.', retryable: true };
         }
         return null;
