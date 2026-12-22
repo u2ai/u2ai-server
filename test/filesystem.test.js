@@ -210,6 +210,27 @@ test('the search of the names takes a glob', async () => {
   assert.match(js.text, /src\/index\.js:1/);
 });
 
+test('the search reads a file path, glob alternatives and exclusions', async () => {
+  const root = await sampleProject();
+  await mkdir(path.join(root, 'components'), { recursive: true });
+  await writeFile(path.join(root, 'components', 'menu.tsx'), 'export const menu = 1;\n', 'utf8');
+  await writeFile(path.join(root, 'components', 'menu.svelte'), '<script>const menu = 2;</script>\n', 'utf8');
+  // A file as the directory.
+  const file = await searchFiles({ root, query: 'answer', dir: 'src/index.js' });
+  assert.equal(file.count, 1);
+  assert.match(file.text, /src\/index\.js:1/);
+  // Braces, comma lists, exclusions and Windows separators.
+  const braces = await searchFiles({ root, query: 'menu', dir: 'components', glob: '*.{tsx,svelte}' });
+  assert.equal(braces.count, 2);
+  const list = await searchFiles({ root, query: 'menu', dir: 'components', glob: '*.tsx, *.svelte' });
+  assert.equal(list.count, 2);
+  const excluded = await searchFiles({ root, query: 'menu', dir: '.', glob: '**/*.tsx, !src/**' });
+  assert.equal(excluded.count, 1);
+  assert.match(excluded.text, /components\/menu\.tsx/);
+  const backslash = await searchFiles({ root, query: 'menu', dir: 'components', glob: 'components\\*.tsx' });
+  assert.equal(backslash.count, 1);
+});
+
 test('the write creates the file and the parents', async () => {
   const root = await tempProject();
   const out = await writeTextFile({ root, file: 'docs/readme.md', content: '# Hi\n' });

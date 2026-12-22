@@ -13,7 +13,7 @@
  * @depends node:path, node:fs/promises, agent/access, access/index, shared/format
  * @usedBy tools/tools, agent/roles, server/mcp
  * @exports listFiles, readTextFile, searchFiles, writeTextFile, replaceInFile, deleteFile,
- *          makeDirectory, copyPath, isBinaryFile
+ *          makeDirectory, copyPath, isBinaryFile, globMatcher, globPattern, matchesGlob
  * @ai.tags filesystem, tools
  * @ai.hint io
  * @ai.hint legacy-0.2
@@ -171,6 +171,113 @@ export function globMatcher(pattern) {
 }
 
 /**
+ * The glob of a tool request: braces, comma lists, `!` exclusions and backslashes.
+ *
+ * A model writes `*.{ts,svelte}`, `*.ts, *.tsx`, `!tests/**` or `src\lib\*.ts`; the
+ * plain `globMatcher` treated the braces and the commas as literals and found nothing.
+ * @param {string} pattern
+ * @returns {{ include: RegExp[], exclude: RegExp[], empty: boolean }}
+ * @exports
+ * @ai.hint pure
+ */
+export function globPattern(pattern) {
+    const text = String(pattern ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!text) return { include: [], exclude: [], empty: true };
+    const include = [];
+    const exclude = [];
+    for (const piece of splitGlobList(text)) {
+        const part = piece.trim();
+        if (!part) continue;
+        const negated = part.startsWith('!');
+        const body = negated ? part.slice(1) : part;
+        for (const variant of expandBraces(body)) {
+            const compiled = globMatcher(variant);
+            if (!compiled) continue;
+            (negated ? exclude : include).push(compiled);
+        }
+    }
+    return { include, exclude, empty: !include.length && !exclude.length };
+}
+
+/**
+ * Split a list of glob patterns on the commas outside `{a,b}` groups.
+ * @param {string} text
+ * @returns {string[]}
+ * @ai.hint pure
+ */
+function splitGlobList(text) {
+    const out = [];
+    let depth = 0;
+    let current = '';
+    for (const character of text) {
+        if (character === '{') depth += 1;
+        else if (character === '}') depth = Math.max(0, depth - 1);
+        if (character === ',' && depth === 0) {
+            out.push(current);
+            current = '';
+            continue;
+        }
+        current += character;
+    }
+    out.push(current);
+    return out;
+}
+
+/**
+ * Expand `*.{ts,svelte}` → `*.ts`, `*.svelte`.
+ * @param {string} pattern
+ * @returns {string[]}
+ * @ai.hint pure
+ */
+function expandBraces(pattern) {
+    const text = String(pattern ?? '');
+    const open = text.indexOf('{');
+    if (open < 0) return [text];
+    let depth = 0;
+    let close = -1;
+    for (let index = open; index < text.length; index += 1) {
+        if (text[index] === '{') depth += 1;
+        else if (text[index] === '}') {
+            depth -= 1;
+            if (depth === 0) { close = index; break; }
+        }
+    }
+    if (close < 0) return [text];
+    const head = text.slice(0, open);
+    const tail = text.slice(close + 1);
+    const options = [];
+    let current = '';
+    depth = 0;
+    for (const character of text.slice(open + 1, close)) {
+        if (character === '{') depth += 1;
+        if (character === '}') depth -= 1;
+        if (character === ',' && depth === 0) { options.push(current); current = ''; continue; }
+        current += character;
+    }
+    options.push(current);
+    const out = [];
+    for (const option of options) {
+        for (const rest of expandBraces(`${head}${option}${tail}`)) out.push(rest);
+    }
+    return out;
+}
+
+/**
+ * Whether a name or a path matches the glob of the tool request.
+ * @param {{ include: RegExp[], exclude: RegExp[], empty: boolean }} glob
+ * @param {string} relative
+ * @param {string} name
+ * @returns {boolean}
+ * @ai.hint pure
+ */
+export function matchesGlob(glob, relative, name) {
+    if (!glob || glob.empty) return true;
+    if (glob.exclude.some((item) => item.test(name) || item.test(relative))) return false;
+    if (glob.include.length && !glob.include.some((item) => item.test(name) || item.test(relative))) return false;
+    return true;
+}
+
+/**
  * Find a text in the files of the root.
  *
  * With `inContent` the query is a grep over the text of the files and the hits are
@@ -195,9 +302,8 @@ export async function searchFiles({
 }) {
     if (typeof query !== 'string' || !query) throw new Error('The query of the search is empty.');
     const { abs, rel } = await resolveInside(root, dir);
-    const names = globMatcher(glob);
-    // A pattern without a slash names the files, a pattern with a slash names the paths.
-    const onName = !String(glob ?? '').trim().includes('/');
+    const globs = globPattern(glob);
+    const names = globs.empty ? null : globs;
     let matcher = null;
     if (regex) {
         try {
@@ -210,6 +316,48 @@ export async function searchFiles({
     let scanned = 0;
     let truncated = false;
     const byName = !inContent;
+    const targetInfo = await stat(abs).catch(() => null);
+    const oneFile = Boolean(targetInfo && targetInfo.isFile());
+    /**
+     * Look at one file: the glob cuts it before the text is read.
+     * @param {string} full
+     * @param {string} relative
+     * @param {string} name
+     * @returns {Promise<void>}
+     * @ai.hint io
+     */
+    async function lookAt(full, relative, name) {
+        if (truncated) return;
+        if (names && !matchesGlob(names, relative, name)) return;
+        if (byName) {
+            const hit = matcher ? matcher.test(relative) : relative.toLowerCase().includes(query.toLowerCase());
+            if (!hit) return;
+            scanned += 1;
+            results.push(relative);
+            if (results.length >= maxResults) truncated = true;
+            return;
+        }
+        const info = await stat(full).catch(() => null);
+        if (!info || info.size > maxFileBytes) return;
+        if (await isBinaryFile(full, info.size)) return;
+        let text;
+        try {
+            text = utf8.decode(await readFile(full));
+        } catch {
+            return;
+        }
+        scanned += 1;
+        const lines = text.split(/\r?\n/);
+        for (const [index, line] of lines.entries()) {
+            const hit = matcher ? matcher.test(line) : line.toLowerCase().includes(query.toLowerCase());
+            if (!hit) continue;
+            results.push(`${relative}:${index + 1}: ${line.trim().slice(0, 240)}`);
+            if (results.length >= maxResults) {
+                truncated = true;
+                break;
+            }
+        }
+    }
 
     /**
      * Scan the text files under this directory until the limit of the results.
@@ -247,45 +395,17 @@ export async function searchFiles({
                 }
             } else if (entry.isFile()) {
                 if (isProtectedFileName(entry.name)) continue;
-                const full = path.join(current, entry.name);
-                // The glob cuts the files before they are read.
-                if (names && !names.test(onName ? entry.name : relative)) continue;
-                if (byName) {
-                    const hit = matcher ? matcher.test(relative) : relative.toLowerCase().includes(query.toLowerCase());
-                    if (!hit) continue;
-                    scanned += 1;
-                    results.push(relative);
-                    if (results.length >= maxResults) {
-                        truncated = true;
-                        break;
-                    }
-                    continue;
-                }
-                const info = await stat(full).catch(() => null);
-                if (!info || info.size > maxFileBytes) continue;
-                if (await isBinaryFile(full, info.size)) continue;
-                let text;
-                try {
-                    text = utf8.decode(await readFile(full));
-                } catch {
-                    continue;
-                }
-                scanned += 1;
-                const lines = text.split(/\r?\n/);
-                for (const [index, line] of lines.entries()) {
-                    const hit = matcher ? matcher.test(line) : line.toLowerCase().includes(query.toLowerCase());
-                    if (!hit) continue;
-                    results.push(`${relative}:${index + 1}: ${line.trim().slice(0, 240)}`);
-                    if (results.length >= maxResults) {
-                        truncated = true;
-                        break;
-                    }
-                }
+                await lookAt(path.join(current, entry.name), relative, entry.name);
             }
         }
     }
 
-    await walk(abs, rel === '.' ? '' : rel);
+    if (oneFile) {
+        if (isProtectedFileName(path.basename(abs))) throw new Error(`The file ${rel} is protected.`);
+        await lookAt(abs, rel, path.basename(abs));
+    } else {
+        await walk(abs, rel === '.' ? '' : rel);
+    }
     const note = truncated ? `\n…the results are cut (${maxResults})` : '';
     return {
         text: results.length
