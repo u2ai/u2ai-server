@@ -577,3 +577,57 @@ test('a refusal of the host is not asked again', async () => {
     assert.equal(calls, 1, 'a refusal must not be paid for twice');
     assert.notEqual(hub.finished[0]?.status, 'completed');
 });
+
+test('a failed or empty answer of the model is not a completed run', async () => {
+    const failed = {
+        ...answerOf(''),
+        status: 'failed',
+        error: { code: 'server_error', message: 'the stream broke' },
+        output: [],
+        output_text: '',
+    };
+    const hub = fakeHub();
+    const client = fakeClient([failed]);
+    const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const { run, frame } = runOf({ command: 'run', prompt: 'do the work' });
+    await agent.start(run, frame);
+
+    assert.equal(client.calls.length, 3, 'a failed answer is asked again');
+    assert.ok(eventsOf(hub, 'warning').some((event) => /пригодного ответа/.test(String(event.message))));
+    assert.equal(eventsOf(hub, 'error').length, 1);
+    assert.match(eventsOf(hub, 'error')[0].message, /response failed: the stream broke/);
+    assert.equal(hub.finished[0]?.status, 'failed');
+    const log = await readFile(path.join(ROOT, '.ai', 'logs', run.id, 'answer.md'), 'utf8');
+    assert.match(log, /- статус: failed/);
+});
+
+test('an empty completed answer with no calls is asked again before the run stops', async () => {
+    const hub = fakeHub();
+    let calls = 0;
+    const client = {
+        responses: {
+            async create() {
+                calls += 1;
+                if (calls === 1) return { ...answerOf(''), output: [], output_text: '' };
+                return answerOf('the real answer');
+            },
+        },
+    };
+    const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const { run, frame } = runOf();
+    await agent.start(run, frame);
+
+    assert.equal(calls, 2);
+    assert.equal(eventsOf(hub, 'text.done')[0].text, 'the real answer');
+    assert.equal(hub.finished[0]?.status, 'completed');
+});
+
+test('a final answer without tools counts as a turn in the log', async () => {
+    const hub = fakeHub();
+    const client = fakeClient([answerOf('the whole answer')]);
+    const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const { run, frame } = runOf();
+    await agent.start(run, frame);
+    const log = await readFile(path.join(ROOT, '.ai', 'logs', run.id, 'answer.md'), 'utf8');
+    assert.match(log, /- ходов: 1/);
+});

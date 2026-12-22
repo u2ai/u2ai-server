@@ -29,6 +29,7 @@
  */
 
 import { createClient } from '@u2ai/shared/openai-client';
+import { ApiError } from '@u2ai/shared/openai-errors';
 import { parseResponse, textPart, imagePart } from '@u2ai/shared/openai-responses';
 import { writeBudgetFor } from '@u2ai/shared/model';
 import { readFile, stat } from 'node:fs/promises';
@@ -1539,6 +1540,38 @@ export function createServerAgent({
     };
 
     /**
+     * Why a parsed answer of the model cannot be used as a turn of the run.
+     *
+     * A gateway may answer 200 with `response.failed` or with an empty `response.completed`;
+     * such an answer looks like a final text without tool calls, and the run used to end as
+     * "completed" with no work done — the panel showed «запуск готово». An answer is a turn
+     * only when the response finished, was not refused and carries either a text or calls.
+     *
+     * @param {object|null} parsed the answer of `parseResponse`
+     * @returns {{ reason: string, message: string, retryable: boolean }|null}
+     * @ai.hint pure
+     */
+    const answerProblem = (parsed) => {
+        const error = parsed?.error && typeof parsed.error === 'object' ? parsed.error : null;
+        if (error || parsed?.status === 'failed') {
+            const detail = String(error?.message ?? error?.code ?? '').trim() || 'the gateway reported a failed response';
+            return { reason: 'failed', message: `The model response failed: ${detail}`, retryable: true };
+        }
+        if (parsed?.status === 'incomplete') {
+            const detail = String(parsed?.raw?.incomplete_details?.reason ?? parsed?.incomplete_details?.reason ?? 'incomplete').trim();
+            return { reason: 'incomplete', message: `The model response was incomplete (${detail}).`, retryable: false };
+        }
+        if (String(parsed?.refusal ?? '').trim()) {
+            return { reason: 'refused', message: `The model refused: ${String(parsed.refusal).trim()}`, retryable: false };
+        }
+        const calls = Array.isArray(parsed?.toolCalls) ? parsed.toolCalls : [];
+        if (!String(parsed?.text ?? '').trim() && !calls.length) {
+            return { reason: 'empty', message: 'The model answered with no text and no tool calls.', retryable: true };
+        }
+        return null;
+    };
+
+    /**
      * Ask the model once and return the answer.
      *
      * A stream that the gateway cuts in the middle — a reasoning model thinks for minutes,
@@ -1599,11 +1632,22 @@ export function createServerAgent({
                         if (typeof onEvent === 'function') onEvent(event);
                     },
                 });
-                return parseResponse(raw, { schemaName: null });
+                const parsed = parseResponse(raw, { schemaName: null });
+                const problem = answerProblem(parsed);
+                if (problem) {
+                    throw new ApiError(problem.message, {
+                        code: 'BAD_ANSWER',
+                        retryable: problem.retryable,
+                        apiCode: problem.reason,
+                    });
+                }
+                return parsed;
             } catch (error) {
                 if (attempt >= ASK_ATTEMPTS || !askAgain(error, signal)) throw error;
                 const pause = ASK_BACKOFF_MS[attempt - 1] ?? 4000;
-                const note = `Сеть оборвала ход (${error?.message ?? error}). Повтор хода ${attempt + 1} из ${ASK_ATTEMPTS} через ${pause} мс.`;
+                const note = error?.code === 'BAD_ANSWER'
+                    ? `Ход не дал пригодного ответа (${error?.message ?? error}). Повтор хода ${attempt + 1} из ${ASK_ATTEMPTS} через ${pause} мс.`
+                    : `Сеть оборвала ход (${error?.message ?? error}). Повтор хода ${attempt + 1} из ${ASK_ATTEMPTS} через ${pause} мс.`;
                 publish(run.id, { type: 'warning', message: note });
                 // The retry is a part of the log of the run: its own block of the thinking.
                 logs.reasoning(run.id, '', { start: true });
@@ -1867,6 +1911,7 @@ export function createServerAgent({
                 },
             });
             if (answerOfModel.text) text = answerOfModel.text;
+            logs.turn(run.id);
             const calls = Array.isArray(answerOfModel.toolCalls) ? answerOfModel.toolCalls : [];
             if (!calls.length) {
                 seen?.({ type: 'text.done', text });
@@ -1969,7 +2014,6 @@ export function createServerAgent({
                     state.plan.stallTurns = 0;
                 }
             }
-            logs.turn(run.id);
         }
         seen?.({ type: 'text.done', text });
         if (!limitReached) {
@@ -2127,6 +2171,9 @@ export function createServerAgent({
                 maxOutputTokens,
             });
             if (answer.text) text = answer.text;
+            // The turn is counted as soon as the model answered: a final report without tool
+            // calls is a turn too, and the log must not say `ходов: 0` for a real answer.
+            logs.turn(run.id);
             const calls = Array.isArray(answer.toolCalls) ? answer.toolCalls : [];
             if (!calls.length) {
                 if (frame?.command !== 'chat' && run?.queue?.length) {
@@ -2205,7 +2252,6 @@ export function createServerAgent({
             keep(input, text);
             // The log is written after every turn: a process that dies in the middle of a
             // run leaves the thinking of the turns that were.
-            logs.turn(run.id);
             await keepLog(run, frame, 'in progress', text);
         }
         publish(run.id, { type: 'text.done', text });
