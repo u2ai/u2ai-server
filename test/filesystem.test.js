@@ -351,7 +351,7 @@ test('the copy refuses a tree with a secret', async () => {
 });
 
 test('the catalog holds the file system tools, the terminal ones and the context ones', () => {
-  assert.equal(TOOL_NAMES.length, 50);
+  assert.equal(TOOL_NAMES.length, 55);
   for (const name of TOOL_NAMES) assert.ok(TOOL_SPECS[name], name);
   assert.equal(toolCategory('write_file'), 'write');
   assert.equal(toolCategory('read_file'), 'read');
@@ -404,7 +404,7 @@ test('the catalog holds the file system tools, the terminal ones and the context
 
 test('the definitions of the tools are ready for the request', () => {
   const defs = toolDefinitions();
-  assert.equal(defs.length, 50);
+  assert.equal(defs.length, 55);
   for (const def of defs) {
     assert.equal(def.type, 'function');
     assert.ok(def.name);
@@ -459,6 +459,95 @@ test('executeTool refuses a path outside the root', async () => {
     () => executeTool('write_file', { path: '../evil.txt', content: 'x' }, { root }),
     /outside/,
   );
+});
+
+test('a compressed file is read, edited and packed back in the same format', async () => {
+  const root = await tempProject();
+  for (const name of ['index.html.gz', 'app.js.br', 'bundle.zip']) {
+    const first = await executeTool('write_file', { path: name, content: '<h1>Hello</h1>\n' }, { root });
+    assert.match(first.text, /packed as/);
+    const read = await executeTool('read_file', { path: name }, { root });
+    assert.match(read.text, /<h1>Hello<\/h1>/);
+    assert.match(read.text, /unpacked/);
+    const edited = await executeTool('replace_in_file', { path: name, search: 'Hello', replacement: 'Bye' }, { root });
+    assert.match(edited.text, /edited/);
+    const again = await executeTool('read_file', { path: name }, { root });
+    assert.match(again.text, /<h1>Bye<\/h1>/);
+    const raw = await readFile(path.join(root, name));
+    assert.notEqual(raw.toString('utf8'), '<h1>Bye</h1>\n', 'the file stays compressed on the disk');
+  }
+});
+
+test('a svgz is read and edited as an SVG and stays gzip on the disk', async () => {
+  const root = await tempProject();
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>\n';
+  const first = await executeTool('write_file', { path: 'icon.svgz', content: svg }, { root });
+  assert.match(first.text, /packed as gzip: icon\.svg/);
+  const read = await executeTool('read_file', { path: 'icon.svgz' }, { root });
+  assert.match(read.text, /gzip: icon\.svg/);
+  assert.match(read.text, /<svg/);
+  const edited = await executeTool('replace_in_file', { path: 'icon.svgz', search: 'width="4"', replacement: 'width="8"' }, { root });
+  assert.match(edited.text, /edited icon\.svgz/);
+  const again = await executeTool('read_archive', { path: 'icon.svgz' }, { root });
+  assert.match(again.text, /width="8"/);
+  const raw = await readFile(path.join(root, 'icon.svgz'));
+  assert.equal(raw[0], 0x1f);
+  assert.equal(raw[1], 0x8b);
+  const viaArchive = await executeTool('write_archive', { path: 'icon.svgz', search: 'width="8"', replacement: 'width="16"' }, { root });
+  assert.match(viaArchive.text, /edited icon\.svgz/);
+  const finalRead = await executeTool('read_archive', { path: 'icon.svgz' }, { root });
+  assert.match(finalRead.text, /width="16"/);
+});
+
+test('a bzip2 file is read with the built-in decoder', async () => {
+  const root = await tempProject();
+  const fixture = Buffer.from('QlpoOTFBWSZTWWvwfyMAAAGZgEAAEAASIVRQIAAxANNNBADTJAHdGKixWSvF3JFOFCQa/B/IwA==', 'base64');
+  await writeFile(path.join(root, 'data.bz2'), fixture);
+  const out = await executeTool('read_file', { path: 'data.bz2' }, { root });
+  assert.match(out.text, /bzip2 inner text/);
+  assert.match(out.text, /bzip2/);
+});
+
+test('a multi-entry zip needs an entry and keeps the other entries', async () => {
+  const root = await tempProject();
+  await executeTool('write_archive', { path: 'pack.zip', entry: 'a.txt', content: 'one' }, { root });
+  await executeTool('write_archive', { path: 'pack.zip', entry: 'b.txt', content: 'two' }, { root });
+  await assert.rejects(() => executeTool('read_archive', { path: 'pack.zip' }, { root }), /Name the entry/);
+  const a = await executeTool('read_archive', { path: 'pack.zip', entry: 'a.txt' }, { root });
+  assert.match(a.text, /one/);
+  const edited = await executeTool('write_archive', { path: 'pack.zip', entry: 'a.txt', search: 'one', replacement: 'ONE' }, { root });
+  assert.match(edited.text, /ONE/);
+  const b = await executeTool('read_archive', { path: 'pack.zip', entry: 'b.txt' }, { root });
+  assert.match(b.text, /two/);
+});
+
+test('decode_text decodes URI and base64 text', async () => {
+  const root = await tempProject();
+  const uri = await executeTool('decode_text', { text: '%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82' }, { root });
+  assert.equal(uri.text, 'привет');
+  const b64 = await executeTool('decode_text', { text: 'aGVsbG8=' }, { root });
+  assert.equal(b64.text, 'hello');
+  const enc = await executeTool('decode_text', { text: 'hello', direction: 'encode', encoding: 'base64' }, { root });
+  assert.equal(enc.text, 'aGVsbG8=');
+});
+
+test('inline base64 of a file is read and replaced without touching the rest', async () => {
+  const root = await tempProject();
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>';
+  const encoded = Buffer.from(svg).toString('base64');
+  await writeFile(path.join(root, 'icon.js'), `export const icon = 'data:image/svg+xml;base64,${encoded}';\nexport const answer = 42;\n`, 'utf8');
+  const read = await executeTool('read_base64', { path: 'icon.js' }, { root });
+  assert.match(read.text, /image\/svg\+xml/);
+  assert.match(read.text, /<svg/);
+  const edited = await executeTool('edit_base64', {
+    path: 'icon.js',
+    content: '<svg xmlns="http://www.w3.org/2000/svg"><circle r="2"/></svg>',
+  }, { root });
+  assert.match(edited.text, /Replaced the inline payload/);
+  const text = await readFile(path.join(root, 'icon.js'), 'utf8');
+  assert.match(text, /export const answer = 42/);
+  const again = await executeTool('read_base64', { path: 'icon.js' }, { root });
+  assert.match(again.text, /<circle r="2"\/>/);
 });
 
 test('the formatters say the size, the time and the cut', () => {

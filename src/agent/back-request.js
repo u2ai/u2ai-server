@@ -142,6 +142,8 @@ export const WRITE_CRAFT = [
     '- **Write the remaining files in one turn.** Several `write_file` / `replace_in_file` calls in one turn are allowed and cheaper than one turn per file.',
     '- **The file is finished.** No placeholder, no "the rest is left as an exercise", no empty function that only repeats its comment, no TODO. A file that cannot be finished is not written: say in the report what is missing.',
     '- **Change only what has to change.** Never rewrite a whole file to change one line: use `replace_in_file`, or a back request with `how: "patch"` and the lines of the place.',
+    '- **A failed write is a reason to reconsider, not to abandon.** If the write check refuses the text or a patch does not fit, read the failure and the state of the file in the answer, fix the cause and try a different way (the exact lines, a smaller patch, `write_file` or `replace_in_file`). Do not stop the task because one write failed.',
+    '- **Compressed and encoded files.** A `.gz`/`.svgz`, `.br`, `.bz`/`.bz2` or `.zip` is read with `read_archive` and written with `write_archive` (it is unpacked and packed back). Inline base64/data URLs are read with `read_base64` and changed with `edit_base64`; `decode_text` decodes URI/URL/base64/hex/HTML entities.',
     '- **Keep the style of the project:** its naming, its formatting, its module format, its comments. Read the existing files you change before you write.',
     '- **Web files follow the web standard:** markup is semantic and accessible, styles use the tokens and the cascade layers of the project, scripts are modules of the browser. Run `web_check` after changing markup, styles or scripts.',
     '- **Verify before you report done:** the build, the checks, the page in the browser. The files on the disk are the truth.',
@@ -963,5 +965,5 @@ export function backRequestAnswer(result = {}) {
         return `Write-ready. The file ${result.path} is written (${result.bytes} bytes)${writer} — it is on the disk.${state}`;
     }
     const reason = String(result?.error ?? 'the request failed');
-    return `Write-ready, but the file was not written${writer}: ${reason}. The file is unchanged; write it yourself with \`write_file\` if you can, or say what went wrong in the notes of the answer.${state}`;
+    return `Write-ready, but the file was not written${writer}: ${reason}. The file is unchanged. This is a reason to reconsider the approach, not to abandon the work: read the current file, fix the cause (the write check, the exact lines, the path or the rights) and try a different way — \`write_file\` / \`replace_in_file\`, a smaller patch, or \`write_archive\` for a compressed file.${state}`;
 }

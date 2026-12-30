@@ -578,6 +578,97 @@ test('a refusal of the host is not asked again', async () => {
     assert.notEqual(hub.finished[0]?.status, 'completed');
 });
 
+test('a request refused by its image format is asked again without the image, and the run goes on', async () => {
+    const hub = fakeHub();
+    let calls = 0;
+    const received = [];
+    const client = {
+        responses: {
+            /**
+             * @param {object} params
+             * @returns {Promise<object>}
+             */
+            async create(params) {
+                calls += 1;
+                received.push(JSON.parse(JSON.stringify(params.input)));
+                if (calls === 1) {
+                    const error = new Error('Invalid image: unsupported image format');
+                    error.status = 400;
+                    error.code = 'API_ERROR';
+                    throw error;
+                }
+                const raw = answerOf('continued without the image');
+                params.onEvent?.({ type: 'text.delta', text: raw.output_text });
+                return raw;
+            },
+        },
+    };
+    const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
+    const { run, frame } = runOf({
+        images: [{ name: 'pixel.png', mime: 'image/png', data: png.toString('base64') }],
+    });
+    await agent.start(run, frame);
+
+    assert.equal(calls, 2, 'the turn is asked again without the attachment');
+    assert.match(JSON.stringify(received[0]), /input_image/);
+    assert.equal(JSON.stringify(received[1]).includes('input_image'), false);
+    const warnings = eventsOf(hub, 'warning');
+    assert.ok(warnings.some((event) => /request format/i.test(String(event.message))));
+    assert.equal(eventsOf(hub, 'text.done')[0].text, 'continued without the image');
+    assert.deepEqual(hub.finished, [{ runId: 'run-1', status: 'completed', exitCode: 0 }]);
+});
+
+test('a failed write is a reason to reconsider the approach, not to end the run', async () => {
+    const hub = fakeHub();
+    let writeAttempts = 0;
+    hub.runTool = async (runId, name) => {
+        if (name === 'write_ready') {
+            return { ok: true, output: 'Write-ready.', summary: 'write gate opened', changes: [], error: null };
+        }
+        if (name === 'write_file') {
+            writeAttempts += 1;
+            if (writeAttempts === 1) {
+                return {
+                    ok: false,
+                    output: '',
+                    summary: '',
+                    changes: [],
+                    error: 'The file a.txt is not written: the text has 1 problem(s)',
+                };
+            }
+            return {
+                ok: true,
+                output: 'wrote a.txt',
+                summary: 'wrote a.txt',
+                changes: [{ op: 'create', path: 'a.txt' }],
+                error: null,
+            };
+        }
+        return { ok: true, output: '', summary: '', changes: [], error: null };
+    };
+    const client = fakeClient([
+        rawWithCalls('', [{ name: 'write_ready', arguments: {} }]),
+        rawWithCalls('', [{ name: 'write_file', arguments: { path: 'a.txt', content: 'x' } }]),
+        answerOf('I could not write the file'),
+        rawWithCalls('', [{ name: 'write_file', arguments: { path: 'a.txt', content: 'x' } }]),
+        answerOf('done'),
+    ]);
+    const agent = createServerAgent({ hub, config: { model: 'test-model' }, client, root: ROOT });
+    const { run, frame } = runOf({ command: 'run', prompt: 'write the file' });
+    await agent.start(run, frame);
+
+    assert.equal(client.calls.length, 5, 'the model is asked again after it stops on a failed write');
+    assert.equal(writeAttempts, 2, 'the write is tried again');
+    const failedTurn = JSON.stringify(client.calls[2].input);
+    assert.match(failedTurn, /reconsider/i);
+    const reconsiderTurn = JSON.stringify(client.calls[3].input);
+    assert.match(reconsiderTurn, /reconsider and try another way/i);
+    assert.ok(eventsOf(hub, 'warning').some((event) => /reconsider/i.test(String(event.message))));
+    assert.equal(eventsOf(hub, 'text.done')[0].text, 'done');
+    assert.deepEqual(hub.finished, [{ runId: 'run-1', status: 'completed', exitCode: 0 }]);
+});
+
 test('a failed or empty answer of the model is not a completed run', async () => {
     const failed = {
         ...answerOf(''),

@@ -75,7 +75,8 @@ import { threadMessages } from './thread.js';
 import { memoryNote } from '../tools/memory.js';
 import { SERVER_SUBAGENT_NAMES, subagentNote, createSubagentSpawner } from '../agent/subagent.js';
 import { VISION_INSTRUCTIONS } from '@u2ai/shared/vision';
-import { sniffType } from '@u2ai/shared/data-urls';
+import { sniffType, looksLikeFormatRefusal, sanitizeRequestInput } from '@u2ai/shared/data-urls';
+import { isArchiveName } from '@u2ai/shared/archive';
 import { CLIENT_TOOL_SEPARATOR } from '../shared/protocol.js';
 
 /** The commands the agent of the bus answers. */
@@ -270,6 +271,16 @@ const RUN_INSTRUCTIONS = [
     // A file is on the disk only when a tool put it there. The text of a file in the
     // thinking is not a file.
     'A file exists only when `write_file` answered that it wrote it. The text of a file in your reasoning is not a file on the disk: never say that a file was created, changed or is there unless a tool confirmed it in this run.',
+    // **A failed write is information, not the end of the work.** The model tends to stop
+    // after one refusal of the write check or one failed patch; it must reconsider the
+    // decision and try a different way instead.
+    'A failed tool call — including a failed write, a refused patch or a failed file check — is information for the next attempt, not the end of the task: read what the failure says (and the state of the file in the answer), reconsider the decision and try a different way. Never abandon the work because one write failed.',
+    // **The encoded content.** Compressed files are unpacked in memory and packed back;
+    // inline base64 and URI/URL-encoded text are read and changed through the tools.
+    'Compressed files (.gz/.svgz, .br, .bz/.bz2, .zip): read them with `read_archive` (or `read_file` when the server runs the tool) and write them with `write_archive` — the archive is unpacked and packed back in the same format; a zip keeps its other entries. A `.svgz` is a gzip-compressed SVG: its inner name is `.svg`, so the text is checked as SVG and the file stays `.svgz` on the disk. Use `decode_text` to decode URI/URL percent-encoding, base64/base64url, hex or HTML entities. Use `read_base64` and `edit_base64` to read and change an inline `data:…;base64,…` or a long quoted base64 payload (an SVG icon, a small picture) without touching the rest of the file.',
+    // **The request that the provider refuses by format.** The client already retries
+    // without the attachments; the model is told so it does not give up either.
+    'If a request is refused because of the format of an image or an attachment, continue the work without it and try another way; do not stop the task because of that refusal.',
     'When the work is done, answer with a short report of what you changed.',
     VISION_INSTRUCTIONS,
 ].join(' ');
@@ -691,6 +702,15 @@ export function createServerAgent({
             publish(run.id, { type: 'reasoning.done', text: String(event.text ?? '') });
             return;
         }
+        if (type === 'request.format_fallback') {
+            // The provider refused the format of the content (an image, an attachment):
+            // the client is asking again without the attachments. The panel is told so.
+            const message = String(event.message ?? 'The provider refused the request format; retrying without the attachments.');
+            logs.reasoning(run.id, '', { start: true });
+            logs.reasoning(run.id, `> ${message}\n`);
+            publish(run.id, { type: 'warning', message });
+            return;
+        }
         if (type === 'tool.call.start') {
             // The начало вызова объявляет `runTool` — здесь мы его **не** публикуем, иначе
             // редактор увидит один вызов дважды. The аргументы приходят отдельно, через
@@ -790,11 +810,73 @@ export function createServerAgent({
         cache: new Map(),
         backRequests: 0,
         changedFiles: [],
+        reconsider: null,
         turn: 0,
         model: null,
         effort: null,
         planPressure: false,
     });
+
+    /** The tools whose failure is a reason to reconsider the approach. */
+    const RECONSIDER_TOOLS = new Set(['write_file', 'replace_in_file', 'delete_file', 'copy_path', 'write_archive', 'edit_base64', 'write_ready', 'ready_write']);
+
+    /**
+     * Whether a tool result is a failed write (and not a refusal of the gate or of the
+     * rights, which is a different thing).
+     * @param {string} name
+     * @param {object|null} answer
+     * @returns {boolean}
+     * @ai.hint pure
+     */
+    const isWriteFailure = (name, answer) => {
+        if (!answer || answer.ok !== false) return false;
+        const bare = bareToolName(name);
+        if (!RECONSIDER_TOOLS.has(bare) && !RECONSIDER_TOOLS.has(name)) return false;
+        const reason = String(answer.error ?? answer.output ?? '');
+        if (/write gate|not allowed|approval/i.test(reason)) return false;
+        return true;
+    };
+
+    /**
+     * The note that turns a failed write into a reason to reconsider the decision.
+     * @param {string} name
+     * @param {unknown} error
+     * @returns {string}
+     * @ai.hint pure
+     */
+    const writeFailureNote = (name, error) => [
+        '',
+        '',
+        '## A write failed — reconsider, do not abandon',
+        `The write tool ${name} failed: ${String(error ?? 'unknown error')}`,
+        'This failure is information, not the end of the work. Reconsider the approach: read the current state of the file, fix the cause (the write check, the exact lines, the path, the rights), and try a different way — a smaller patch, a different tool, or the same write after reading the file. Do not stop the task because of one failed write.',
+    ].join('\n');
+
+    /**
+     * Remember the outcome of a write tool: a failed write makes the next no-call answer
+     * of the model a reason to ask it to reconsider instead of ending the run.
+     * @param {object|null} state
+     * @param {string} name
+     * @param {object|null} answer
+     * @returns {void}
+     * @ai.hint pure
+     */
+    const trackToolOutcome = (state, name, answer) => {
+        if (!state) return;
+        const bare = bareToolName(name);
+        if (isWriteFailure(name, answer)) {
+            state.reconsider = {
+                name: bare || name,
+                error: String(answer.error ?? 'the write failed'),
+                fresh: true,
+                count: Number.isSafeInteger(state.reconsider?.count) ? state.reconsider.count + 1 : 1,
+            };
+            return;
+        }
+        if (answer?.ok && (RECONSIDER_TOOLS.has(bare) || RECONSIDER_TOOLS.has(name))) {
+            state.reconsider = null;
+        }
+    };
 
     /**
      * Turn the plan on for a run and add the plan tool to the catalog of the model.
@@ -1141,6 +1223,21 @@ export function createServerAgent({
                     escalated: chosen.escalated,
                     contextFiles: [],
                 };
+            } else if (isArchiveName(back.path)) {
+                backDone = {
+                    ok: false,
+                    path: back.path,
+                    content: '',
+                    bytes: 0,
+                    answer: '',
+                    error: 'The file is compressed (.gz/.svgz, .br, .bz/.bz2, .zip): a back request writes text, not a packed file. Use `write_archive` (or `write_file` / `replace_in_file` on the compressed path) so the archive is unpacked and packed back in the same format.',
+                    mode: mode.mode,
+                    edits: null,
+                    state: '',
+                    model: writeModel,
+                    escalated: chosen.escalated,
+                    contextFiles: [],
+                };
             } else {
                 emit(run, observer, {
                     type: 'back.request',
@@ -1265,7 +1362,13 @@ export function createServerAgent({
                     output += ` The write was answered by the stronger model ${backDone.model}${chosen.reason ? ` (${chosen.reason})` : ''}.`;
                 }
                 output += ' ' + backRequestAnswer(backDone);
-                return result(true, output, summaryParts.join('; '), changes);
+                return result(
+                    Boolean(backDone.ok),
+                    output,
+                    summaryParts.join('; '),
+                    changes,
+                    backDone.ok ? null : (backDone.error ?? 'The file was not written.'),
+                );
             }
         } else if (gate.purpose) {
             gate.guides = await purposeGuides(gate.purpose, { path: '' }).catch(() => '');
@@ -1329,13 +1432,15 @@ export function createServerAgent({
             publish(run.id, done);
             if (typeof observer === 'function') observer(done);
             if (sink && Array.isArray(answer?.changes)) sink.push(...answer.changes);
-            return {
+            const finished = {
                 ok: Boolean(answer?.ok),
                 output: typeof answer?.output === 'string' ? answer.output : '',
                 summary: typeof answer?.summary === 'string' ? answer.summary : '',
                 changes: Array.isArray(answer?.changes) ? answer.changes : [],
                 error: answer?.error ?? null,
             };
+            trackToolOutcome(state, name, finished);
+            return finished;
         };
         // **The plan and the progress.** The plan tool changes no file: it is always open,
         // and a step whose budget is spent cannot touch the world either.
@@ -1594,6 +1699,7 @@ export function createServerAgent({
         // The editor names the model the user chose, and the house keeps its own for the
         // runs that say nothing.
         const wanted = resolveModelRef(asked ?? model ?? config?.model ?? null, config, { effort: effort ?? config?.reasoning?.effort ?? null });
+        let formatFallback = false;
         for (let attempt = 1; attempt <= ASK_ATTEMPTS; attempt += 1) {
             try {
                 const raw = await client.responses.create({
@@ -1644,6 +1750,22 @@ export function createServerAgent({
                 }
                 return parsed;
             } catch (error) {
+                // **The format refusal is not the end of the run.** The provider may refuse
+                // an image or an attachment; the text of the conversation is still good.
+                // Remove the attachments from the conversation and ask again — the work
+                // goes on and the model tries another way.
+                if (!formatFallback && looksLikeFormatRefusal(error)) {
+                    formatFallback = true;
+                    const cleaned = sanitizeRequestInput(input);
+                    if (Array.isArray(input)) {
+                        input.splice(0, input.length, ...cleaned);
+                    }
+                    const note = `The provider refused the request format (${error?.message ?? error}). The images and the attachments were removed from the conversation; asking again so the work can continue another way.`;
+                    publish(run.id, { type: 'warning', message: note });
+                    logs.reasoning(run.id, '', { start: true });
+                    logs.reasoning(run.id, `> ${note}\n`);
+                    continue;
+                }
                 if (attempt >= ASK_ATTEMPTS || !askAgain(error, signal)) throw error;
                 const pause = ASK_BACKOFF_MS[attempt - 1] ?? 4000;
                 const note = error?.code === 'BAD_ANSWER'
@@ -1915,6 +2037,21 @@ export function createServerAgent({
             logs.turn(run.id);
             const calls = Array.isArray(answerOfModel.toolCalls) ? answerOfModel.toolCalls : [];
             if (!calls.length) {
+                if (state?.reconsider?.fresh) {
+                    const info = state.reconsider;
+                    state.reconsider = null;
+                    pushInput([
+                        '## A write failed — reconsider and try another way',
+                        `The write tool ${info.name} failed: ${info.error}`,
+                        'Do not stop the task because of one failed write. Read the current state of the file, fix the cause, and try a different way (a smaller patch, another tool, or the same write after reading the file). If the work is genuinely impossible, say exactly why and what is missing.',
+                    ].join('\n'));
+                    const message = 'The write failed; asking the model to reconsider the approach and try again.';
+                    seen?.({ type: 'warning', message });
+                    publish(run.id, { type: 'warning', message });
+                    logs.reasoning(run.id, '', { start: true });
+                    logs.reasoning(run.id, `> ${message}\n`);
+                    continue;
+                }
                 seen?.({ type: 'text.done', text });
                 seen?.({ type: 'response.done', usage: answerOfModel.usage ?? null, model: answerOfModel.model ?? null });
                 // The conversation of the run is kept: the work may be continued from the
@@ -1995,8 +2132,10 @@ export function createServerAgent({
                     call_id: id,
                     // **Провал — с его выводом.** Модель должна знать, что видел
                     // инструмент: провалившаяся запись знает, что в файле, и это
-                    // избавляет модель от лишнего чтения.
-                    output: toolOutputOf(result),
+                    // избавляет модель от лишнего чтения. A failed write carries the
+                    // note to reconsider the approach instead of abandoning the work.
+                    output: toolOutputOf(result)
+                        + (isWriteFailure(call.name, result) ? writeFailureNote(call.name, result.error ?? result.output) : ''),
                 });
             }
             // **The counter of the turn:** the turn is counted to the active step of the
@@ -2177,6 +2316,20 @@ export function createServerAgent({
             logs.turn(run.id);
             const calls = Array.isArray(answer.toolCalls) ? answer.toolCalls : [];
             if (!calls.length) {
+                if (state?.reconsider?.fresh) {
+                    const info = state.reconsider;
+                    state.reconsider = null;
+                    pushInput([
+                        '## A write failed — reconsider and try another way',
+                        `The write tool ${info.name} failed: ${info.error}`,
+                        'Do not stop the task because of one failed write. Read the current state of the file, fix the cause, and try a different way (a smaller patch, another tool, or the same write after reading the file). If the work is genuinely impossible, say exactly why and what is missing.',
+                    ].join('\n'));
+                    const message = 'The write failed; asking the model to reconsider the approach and try again.';
+                    publish(run.id, { type: 'warning', message });
+                    logs.reasoning(run.id, '', { start: true });
+                    logs.reasoning(run.id, `> ${message}\n`);
+                    continue;
+                }
                 if (frame?.command !== 'chat' && run?.queue?.length) {
                     if (text) input.push({ role: 'assistant', content: [textPart(text)] });
                     takeSteering();
@@ -2228,8 +2381,10 @@ export function createServerAgent({
                     call_id: id,
                     // **Провал — с его выводом.** Модель должна знать, что видел
                     // инструмент: провалившаяся запись знает, что в файле, и это
-                    // избавляет модель от лишнего чтения.
-                    output: toolOutputOf(result),
+                    // избавляет модель от лишнего чтения. A failed write carries the
+                    // note to reconsider the approach instead of abandoning the work.
+                    output: toolOutputOf(result)
+                        + (isWriteFailure(call.name, result) ? writeFailureNote(call.name, result.error ?? result.output) : ''),
                 });
             }
             // **The counter of the turn:** the turn is counted to the active step of the

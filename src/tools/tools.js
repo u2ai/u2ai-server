@@ -39,6 +39,8 @@ import { createFlatFileSystem, FLATFS_LIMITS } from '@u2ai/shared/fs-flatfs';
 import { fragmentOf, stateBlock } from '@u2ai/shared/fs-file-state';
 import { sniffType } from '@u2ai/shared/data-urls';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { ARCHIVE_MAX_BYTES, archiveFormatOf, readArchive } from '@u2ai/shared/archive';
 import { scanWorkspace, formatWorkspace } from './context.js';
 import { collectRoleContext } from '../agent/context.js';
 import { readSkill, skillsDirectory } from '../agent/skills.js';
@@ -73,6 +75,13 @@ import { createCodeModeRunner } from '@u2ai/shared/agent-code-mode';
 import { repairProgram } from '@u2ai/shared/code-repair';
 import { accessFacilities, accessFacilityDescriptions } from '@u2ai/shared/facility';
 import { CLIENT_TOOL_SEPARATOR } from '../shared/protocol.js';
+import { TEXT_ENCODINGS } from '@u2ai/shared/text-codec';
+import {
+    decodeTextTool,
+    readBase64Tool,
+    editBase64Tool,
+    readArchiveTextTool,
+} from './codecs.js';
 
 /** The categories of the tools: they drive the approval. */
 export const TOOL_CATEGORIES = Object.freeze(['read', 'write', 'exec']);
@@ -178,12 +187,25 @@ export const TOOL_SPECS = Object.freeze({
         category: 'read',
         group: 'fs',
         risk: 'low',
-        description: 'Read a UTF-8 text file. The answer holds the numbered lines ("N| text"). Use start_line and end_line for a big file.',
+        description: 'Read a UTF-8 text file. The answer holds the numbered lines ("N| text"). Use start_line and end_line for a big file. A compressed file (.gz/.svgz, .br, .bz/.bz2, .zip) is unpacked in memory first: the inner text is read and the file stays compressed. A zip with one file entry is read as it is; for a multi-entry zip pass `entry`.',
         parameters: schema({
             path: str('The path of the file, relative to the working directory.'),
+            entry: nullableStr('For a .zip archive: the name of the entry to read. Null = the only file entry of the archive.'),
             start_line: nullableInt('The first line to return (1-based). Null = from the beginning.'),
             end_line: nullableInt('The last line to return (inclusive). Null = to the end, within the size limit.'),
-        }, ['start_line', 'end_line']),
+        }, ['entry', 'start_line', 'end_line']),
+    },
+    read_archive: {
+        category: 'read',
+        group: 'fs',
+        risk: 'low',
+        description: 'Read a compressed file (.gz/.svgz, .br, .bz/.bz2, .zip) by unpacking it in memory: a single-stream archive gives its inner text, a zip with one file entry is read directly, a multi-entry zip lists its entries unless `entry` names one. Use it together with write_archive, which packs the changed text back into the same format.',
+        parameters: schema({
+            path: str('The path of the compressed file, relative to the working directory.'),
+            entry: nullableStr('For a .zip archive: the name of the entry to read. Null = the only file entry.'),
+            start_line: nullableInt('The first line of the inner text to return (1-based). Null = from the beginning.'),
+            end_line: nullableInt('The last line of the inner text to return (inclusive). Null = to the end.'),
+        }, ['entry', 'start_line', 'end_line']),
     },
     search_files: {
         category: 'read',
@@ -202,25 +224,83 @@ export const TOOL_SPECS = Object.freeze({
         category: 'write',
         group: 'fs',
         risk: 'medium',
-        description: 'Create a UTF-8 file or overwrite it. The missing parents are created. The old version is kept in the backup directory. The text is checked before it is written: a JSON that does not parse, an unclosed bracket or string, an `@use` of an ordinary CSS file are refused with the line of the mistake, and the file is not written.',
+        description: 'Create a UTF-8 file or overwrite it. The missing parents are created. The old version is kept in the backup directory. The text is checked before it is written: a JSON that does not parse, an unclosed bracket or string, an `@use` of an ordinary CSS file are refused with the line of the mistake, and the file is not written. When the path is a compressed file (.gz/.svgz, .br, .bz/.bz2, .zip), the content is the inner text: it is packed back into the same format, and a zip keeps its other entries (name `entry` for a multi-entry zip).',
         parameters: schema({
             path: str('The path of the file, relative to the working directory.'),
-            content: str('The whole content of the file.'),
+            entry: nullableStr('For a .zip archive: the entry to write. Null = the only file entry, or the inner name for a new entry.'),
+            content: str('The whole content of the file (the inner text when the path is compressed).'),
             overwrite: bool('Overwrite an existing file. The default is true.'),
             force: bool('Write the text without the check (a fixture, a generated file).'),
-        }, ['overwrite', 'force']),
+        }, ['entry', 'overwrite', 'force']),
+    },
+    write_archive: {
+        category: 'write',
+        group: 'fs',
+        risk: 'medium',
+        description: 'Write or edit the contents of a compressed file (.gz/.svgz, .br, .bz/.bz2, .zip) and pack it back into the same format in memory. With `content` write the whole inner text; with `search` and `replacement` replace a unique inner fragment (all=true for every occurrence). A .zip keeps its other entries; name `entry` for a multi-entry archive. Use read_archive first to see the inner text.',
+        parameters: schema({
+            path: str('The path of the compressed file, relative to the working directory.'),
+            entry: nullableStr('For a .zip archive: the entry to write. Null = the only file entry, or the inner name for a new entry.'),
+            content: nullableStr('The whole new inner text (UTF-8). Give it OR search+replacement.'),
+            search: nullableStr('The fragment of the inner text to replace — the exact text. Must be unique unless all=true.'),
+            replacement: nullableStr('The text to put instead of search.'),
+            all: bool('Replace every occurrence of search. The default is false.'),
+            overwrite: bool('Overwrite an existing file. The default is true.'),
+            force: bool('Write the inner text without the parse check.'),
+        }, ['entry', 'content', 'search', 'replacement', 'all', 'overwrite', 'force']),
     },
     replace_in_file: {
         category: 'write',
         group: 'fs',
         risk: 'medium',
-        description: 'Replace a fragment of a file. The fragment must be unique, unless all is true. The search with other line endings or another indentation than the file is matched when the result is unambiguous; the file keeps its line endings. The old version is kept in the backup directory.',
+        description: 'Replace a fragment of a file. The fragment must be unique, unless all is true. The search with other line endings or another indentation than the file is matched when the result is unambiguous; the file keeps its line endings. The old version is kept in the backup directory. A compressed file (.gz/.svgz, .br, .bz/.bz2, .zip) is edited inside and packed back into the same format.',
         parameters: schema({
             path: str('The path of the file, relative to the working directory.'),
+            entry: nullableStr('For a .zip archive: the entry to edit. Null = the only file entry.'),
             search: str('The text to replace — the exact lines as the file has them.'),
             replacement: str('The text to put instead.'),
             all: bool('Replace every occurrence. The default is false.'),
-        }, ['all']),
+        }, ['entry', 'all']),
+    },
+    decode_text: {
+        category: 'read',
+        group: 'fs',
+        risk: 'low',
+        description: 'Decode (or encode) a text that is URI/URL percent-encoded, base64/base64url, hex or HTML entities. Use it when a tool answer, a URL or a file holds %D0%BF…, a data:…;base64 payload, \\xNN bytes or &amp; entities. encoding="auto" detects the encoding on decode; for encode the default is uri_component.',
+        parameters: schema({
+            text: str('The text to decode (or to encode when direction="encode").'),
+            encoding: { type: 'string', enum: [...TEXT_ENCODINGS], description: 'auto, uri, uri_component, base64, base64url, hex or html. Default auto on decode.' },
+            direction: { type: 'string', enum: ['decode', 'encode'], description: 'decode (default) or encode.' },
+        }, ['encoding', 'direction']),
+    },
+    read_base64: {
+        category: 'read',
+        group: 'fs',
+        risk: 'low',
+        description: 'Find and decode the inline base64 payloads of a text file: data:…;base64 URLs (an SVG icon, a small picture, a font) and long quoted base64 literals. Lists every payload with its index, line, MIME type and size; for text payloads (SVG, XML, JSON, CSS, JS) gives the decoded text so it can be read and edited. Use edit_base64 to change one. Binary payloads are described by type and size.',
+        parameters: schema({
+            path: str('The path of the text file, relative to the working directory.'),
+            index: nullableInt('The 0-based index of the payload to show in full. Null = list all (or the only one).'),
+            line: nullableInt('The 1-based line of the payload to show, when the index is not known.'),
+            mime: nullableStr('Pick the payload by MIME type, for example image/svg+xml.'),
+        }, ['index', 'line', 'mime']),
+    },
+    edit_base64: {
+        category: 'write',
+        group: 'fs',
+        risk: 'medium',
+        description: 'Replace one inline base64 payload (a data:…;base64 URL or a quoted base64 literal) inside a text file and re-encode it in place, keeping the prefix, the quotes and the rest of the file. Give the new decoded text with `content` for SVG/XML/JSON/CSS/JS payloads, or the raw bytes with `base64` or `source_file` (another file of the project) for binary payloads. Use read_base64 first to see the payloads and their indices. The file is written atomically with a backup and the code check.',
+        parameters: schema({
+            path: str('The path of the text file, relative to the working directory.'),
+            content: nullableStr('The new decoded text of the payload (SVG, XML, JSON, CSS, JS). Use it for text payloads.'),
+            base64: nullableStr('The new payload bytes as base64, for binary payloads when the bytes are known.'),
+            source_file: nullableStr('Take the new payload bytes from this file of the project (for a raster image, a font, etc.).'),
+            index: nullableInt('The 0-based index of the payload (from read_base64). Null = the only payload.'),
+            line: nullableInt('The 1-based line of the payload when the index is not known.'),
+            mime: nullableStr('Pick the payload by MIME type when several exist.'),
+            new_mime: nullableStr('Change the MIME type of a data URL (for example image/svg+xml).'),
+            force: bool('Write the file without the parse check.'),
+        }, ['content', 'base64', 'source_file', 'index', 'line', 'mime', 'new_mime', 'force']),
     },
     delete_file: {
         category: 'write',
@@ -970,7 +1050,7 @@ export const TOOL_ALIASES = Object.freeze({ replace_text: 'replace_in_file' });
  *
  * Их провал — это знание: дом читает файл и говорит модели, что в нём.
  */
-const WRITE_TOOLS = new Set(['write_file', 'replace_in_file']);
+const WRITE_TOOLS = new Set(['write_file', 'replace_in_file', 'write_archive', 'edit_base64']);
 
 /**
  * The name of a tool of the catalog: the old name goes to the new one.
@@ -1069,11 +1149,20 @@ export function needsApproval(name, mode = 'ask') {
  * @returns {Promise<string>} the text of the file, or an empty string
  * @ai.hint io
  */
-async function rawText(root, file) {
+async function rawText(root, file, entry = null) {
     try {
         const inside = await resolveInside(root, file, { allowRoot: false });
-        const buffer = await readFile(inside.abs);
-        if (!buffer || buffer.subarray(0, 8192).includes(0)) {
+        let buffer = await readFile(inside.abs);
+        if (!buffer) return '';
+        const format = archiveFormatOf(path.basename(inside.abs), buffer);
+        if (format) {
+            try {
+                buffer = readArchive(buffer, { name: path.basename(inside.abs), entry, maxBytes: ARCHIVE_MAX_BYTES }).bytes;
+            } catch {
+                return '';
+            }
+        }
+        if (buffer.subarray(0, 8192).includes(0)) {
             return '';
         }
         return buffer.toString('utf8');
@@ -1120,10 +1209,15 @@ async function stateOf(root, file, title, options = {}) {
     const rel = typeof data?.rel === 'string' ? data.rel : (typeof args.path === 'string' ? args.path : null);
     switch (name) {
         case 'read_file': return rel ? `read ${rel}` : 'read the file';
+        case 'read_archive': return rel ? `read archive ${rel}` : 'read the compressed file';
         case 'list_files': return rel ? `listed ${rel}` : 'listed the files';
         case 'search_files': return `searched for ${args.query ?? ''}`.trim();
         case 'write_file': return rel ? `${data?.created ? 'created' : 'wrote'} ${rel}` : 'wrote the file';
+        case 'write_archive': return rel ? `${data?.created ? 'created' : 'wrote'} archive ${rel}` : 'wrote the compressed file';
         case 'replace_in_file': return rel ? `edited ${rel}` : 'edited the file';
+        case 'decode_text': return `${args.direction === 'encode' ? 'encoded' : 'decoded'} text (${args.encoding ?? 'auto'})`;
+        case 'read_base64': return rel ? `read inline base64 in ${rel}` : 'read inline base64';
+        case 'edit_base64': return rel ? `edited inline base64 in ${rel}` : 'edited inline base64';
         case 'delete_file': return rel ? `deleted ${rel}` : 'deleted the file';
         case 'make_directory': return rel ? `created the directory ${rel}` : 'created the directory';
         case 'copy_path': return `copied ${data?.source ?? ''} to ${data?.destination ?? ''}`.trim();
@@ -1175,7 +1269,11 @@ function toolChanges(name, data) {
     switch (name) {
         case 'write_file':
             return rel ? [{ op: data?.created ? 'create' : 'overwrite', path: rel }] : [];
+        case 'write_archive':
+            return rel ? [{ op: data?.created ? 'create' : (data?.replacements ? 'edit' : 'overwrite'), path: rel }] : [];
         case 'replace_in_file':
+            return rel ? [{ op: 'edit', path: rel }] : [];
+        case 'edit_base64':
             return rel ? [{ op: 'edit', path: rel }] : [];
         case 'delete_file':
             return rel ? [{ op: 'delete', path: rel }] : [];
@@ -1514,9 +1612,44 @@ export async function executeTool(name, args = {}, { root, config = null, signal
         read_file: () => readTextFile({
             root,
             file: params.path,
+            entry: params.entry ?? null,
             startLine: params.start_line ?? null,
             endLine: params.end_line ?? null,
             maxBytes: limits.maxFileReadBytes ?? 256 * 1024,
+        }),
+        read_archive: () => readArchiveTextTool({
+            root,
+            file: params.path,
+            entry: params.entry ?? null,
+            startLine: params.start_line ?? null,
+            endLine: params.end_line ?? null,
+            maxBytes: limits.maxFileReadBytes ?? 256 * 1024,
+        }),
+        decode_text: () => decodeTextTool({
+            text: params.text,
+            encoding: params.encoding ?? 'auto',
+            direction: params.direction ?? 'decode',
+        }),
+        read_base64: () => readBase64Tool({
+            root,
+            file: params.path,
+            index: params.index ?? null,
+            line: params.line ?? null,
+            mime: params.mime ?? null,
+        }),
+        edit_base64: () => editBase64Tool({
+            root,
+            file: params.path,
+            index: params.index ?? null,
+            line: params.line ?? null,
+            mime: params.mime ?? null,
+            content: params.content ?? null,
+            base64: params.base64 ?? null,
+            sourceFile: params.source_file ?? null,
+            newMime: params.new_mime ?? null,
+            force: params.force === true,
+            backupDir,
+            maxBytes: limits.maxWriteBytes ?? 4 * 1024 * 1024,
         }),
         search_files: () => searchFiles({
             root,
@@ -1531,6 +1664,7 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 root,
                 file: params.path,
                 content: params.content,
+                entry: params.entry ?? null,
                 overwrite: params.overwrite ?? true,
                 maxBytes: limits.maxWriteBytes ?? 4 * 1024 * 1024,
                 backupDir,
@@ -1543,15 +1677,70 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 text: params.content,
                 title: 'The file as it is now',
             });
+            const packed = out.archive
+                ? ` (packed as ${out.archive.format}: ${out.archive.entry}, ${out.archive.packedBytes} bytes)`
+                : '';
             return {
-                text: `${out.created ? 'created' : 'wrote'} ${out.rel} (${out.bytes} bytes)\n\n${state}`,
-                data: { rel: out.rel, bytes: out.bytes, created: out.created },
+                text: `${out.created ? 'created' : 'wrote'} ${out.rel} (${out.bytes} bytes)${packed}\n\n${state}`,
+                data: { rel: out.rel, bytes: out.bytes, created: out.created, archive: out.archive ?? null },
+            };
+        },
+        write_archive: async () => {
+            const hasSearch = typeof params.search === 'string' && params.search.length > 0;
+            const hasContent = typeof params.content === 'string';
+            if (hasSearch && hasContent) throw new Error('Give either `content` or `search`+`replacement`, not both.');
+            if (hasSearch) {
+                if (typeof params.replacement !== 'string') throw new Error('The argument `search` needs `replacement`.');
+                const out = await replaceInFile({
+                    root,
+                    file: params.path,
+                    entry: params.entry ?? null,
+                    search: params.search,
+                    replacement: params.replacement,
+                    all: params.all ?? false,
+                    maxBytes: limits.maxWriteBytes ?? 4 * 1024 * 1024,
+                    backupDir,
+                });
+                const text = await rawText(root, out.rel, out.archive?.entry ?? params.entry ?? null);
+                return {
+                    text: `edited ${out.rel} (${out.archive?.format ?? 'archive'}: ${out.archive?.entry ?? ''}, ${out.replacements} replacement(s), packed ${out.archive?.packedBytes ?? 0} bytes)\n\n${text ? stateBlock({ path: out.rel, text, fragment: fragmentOf(text, { anchor: params.replacement }), title: 'The file as it is now' }) : ''}`,
+                    data: {
+                        rel: out.rel,
+                        bytes: out.bytes,
+                        replacements: out.replacements,
+                        archive: out.archive ?? null,
+                    },
+                };
+            }
+            if (!hasContent) throw new Error('write_archive needs `content` or `search`+`replacement`.');
+            const out = await writeTextFile({
+                root,
+                file: params.path,
+                content: params.content,
+                entry: params.entry ?? null,
+                overwrite: params.overwrite ?? true,
+                maxBytes: limits.maxWriteBytes ?? 4 * 1024 * 1024,
+                backupDir,
+                force: params.force === true,
+            });
+            const state = stateBlock({
+                path: out.rel,
+                text: params.content,
+                title: 'The file as it is now',
+            });
+            const packed = out.archive
+                ? ` (packed as ${out.archive.format}: ${out.archive.entry}, ${out.archive.packedBytes} bytes)`
+                : '';
+            return {
+                text: `${out.created ? 'created' : 'wrote'} ${out.rel} (${out.bytes} bytes)${packed}\n\n${state}`,
+                data: { rel: out.rel, bytes: out.bytes, created: out.created, archive: out.archive ?? null },
             };
         },
         replace_in_file: async () => {
             const out = await replaceInFile({
                 root,
                 file: params.path,
+                entry: params.entry ?? null,
                 search: params.search,
                 replacement: params.replacement,
                 all: params.all ?? false,
@@ -1560,7 +1749,7 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             });
             // **Что стало.** Кусок — вокруг изменённого места: модель видит правку и её
             // окружение, и правит дальше без чтения.
-            const text = await rawText(root, out.rel);
+            const text = await rawText(root, out.rel, out.archive?.entry ?? params.entry ?? null);
             const state = text
                 ? stateBlock({
                     path: out.rel,
@@ -1569,9 +1758,12 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                     title: 'The file as it is now',
                 })
                 : '';
+            const packed = out.archive
+                ? ` (packed as ${out.archive.format}: ${out.archive.entry}, ${out.archive.packedBytes} bytes)`
+                : '';
             return {
-                text: `edited ${out.rel} (${out.replacements} replacement(s))\n\n${state}`,
-                data: { rel: out.rel, bytes: out.bytes, replacements: out.replacements },
+                text: `edited ${out.rel} (${out.replacements} replacement(s))${packed}\n\n${state}`,
+                data: { rel: out.rel, bytes: out.bytes, replacements: out.replacements, archive: out.archive ?? null },
             };
         },
         delete_file: () => deleteFile({ root, file: params.path, backupDir }),

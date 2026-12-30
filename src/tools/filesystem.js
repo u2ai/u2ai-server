@@ -34,8 +34,16 @@ import { createAccess } from '@u2ai/shared/access';
 import { checkCode, problemsText } from '@u2ai/shared/code-check';
 import { formatBytes } from '../shared/format.js';
 import { writeFileAtomic } from '@u2ai/shared/house';
+import {
+    ARCHIVE_MAX_BYTES,
+    archiveFormatOf,
+    innerNameOf,
+    readArchive,
+    writeArchive,
+} from '@u2ai/shared/archive';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
+const isBinaryBuffer = (buffer) => Boolean(buffer && buffer.subarray(0, 8192).includes(0));
 
 /**
  * Whether the file looks binary: the first 8 KiB hold a NUL byte.
@@ -101,25 +109,57 @@ export async function listFiles({ root, dir = '.', depth = 2, includeHidden = fa
 
 /**
  * Read a text file and return its numbered lines.
- * @param {{ root: string, file: string, startLine?: number|null, endLine?: number|null, maxBytes?: number }} options
- * @returns {Promise<{ text: string, totalLines: number, from: number, to: number, bytes: number, truncated: boolean }>}
+ *
+ * A compressed file (`.gz`, `.br`, `.bz`/`.bz2`, `.zip`) is unpacked in memory first: the
+ * model reads the inner text, and the file stays compressed on the disk. A zip with one
+ * file entry is read as it is; a zip with several entries needs `entry` (the file name
+ * inside the archive).
+ * @param {{ root: string, file: string, entry?: string|null, startLine?: number|null,
+ *           endLine?: number|null, maxBytes?: number }} options
+ * @returns {Promise<{ text: string, totalLines: number, from: number, to: number, bytes: number,
+ *           truncated: boolean, archive?: object }>}
  * @exports
  * @ai.hint io
  */
-export async function readTextFile({ root, file, startLine = null, endLine = null, maxBytes = 256 * 1024 }) {
+export async function readTextFile({ root, file, entry = null, startLine = null, endLine = null, maxBytes = 256 * 1024 }) {
     const { abs, rel } = await resolveInside(root, file, { allowRoot: false });
     const info = await stat(abs).catch(() => null);
     if (!info) throw new Error(`The file is not found: ${file}`);
     if (!info.isFile()) throw new Error(`It is not a file: ${file}`);
-    if (await isBinaryFile(abs, info.size)) {
-        throw new Error(`The file is binary (${formatBytes(info.size)}); a picture needs the tool of the images.`);
+    const raw = await readFile(abs);
+    let buffer = raw;
+    let archive = null;
+    const format = archiveFormatOf(path.basename(abs), raw);
+    if (format) {
+        try {
+            const unpacked = readArchive(raw, {
+                name: path.basename(abs),
+                entry,
+                maxBytes: Math.max(ARCHIVE_MAX_BYTES, maxBytes),
+            });
+            buffer = unpacked.bytes;
+            archive = {
+                format: unpacked.format,
+                entry: unpacked.entry,
+                innerName: unpacked.innerName,
+                entries: unpacked.entries,
+                compressedBytes: raw.length,
+                unpackedBytes: buffer.length,
+            };
+        } catch (error) {
+            throw new Error(`The compressed file ${rel} cannot be read: ${error?.message ?? error}`);
+        }
     }
-    const buffer = await readFile(abs);
+    if (isBinaryBuffer(buffer)) {
+        throw new Error(archive
+            ? `The content ${archive.entry} inside ${rel} is binary (${formatBytes(buffer.length)}); a picture needs the tool of the images.`
+            : `The file is binary (${formatBytes(info.size)}); a picture needs the tool of the images.`);
+    }
     let text;
     try {
         text = utf8.decode(buffer);
     } catch {
-        throw new Error(`The file ${rel} is not UTF-8.`);
+        throw new Error(archive ? `The content ${archive.entry} inside ${rel} is not UTF-8.` : `The file ${rel} is not UTF-8.`);
     }
     const lines = text.split(/\r?\n/);
     const total = lines.length;
@@ -138,8 +178,19 @@ export async function readTextFile({ root, file, startLine = null, endLine = nul
     const width = String(to).length;
     const numbered = selected.map((line, index) => `${String(from + index).padStart(width)}| ${line}`).join('\n');
     const tail = truncated ? ' (cut by the size; ask for a range)' : '';
-    const header = `# ${rel} — the lines ${from}-${to} of ${total}${tail}`;
-    return { text: `${header}\n${numbered}`, totalLines: total, from, to, bytes: buffer.length, truncated };
+    const label = archive
+        ? `${rel} (${archive.format}: ${archive.entry}, unpacked ${formatBytes(archive.unpackedBytes)})`
+        : rel;
+    const header = `# ${label} — the lines ${from}-${to} of ${total}${tail}`;
+    return {
+        text: `${header}\n${numbered}`,
+        totalLines: total,
+        from,
+        to,
+        bytes: buffer.length,
+        truncated,
+        ...(archive ? { archive } : {}),
+    };
 }
 
 /**
@@ -339,10 +390,20 @@ export async function searchFiles({
         }
         const info = await stat(full).catch(() => null);
         if (!info || info.size > maxFileBytes) return;
-        if (await isBinaryFile(full, info.size)) return;
+        const buffer = await readFile(full);
+        let inner = buffer;
+        const format = archiveFormatOf(name, buffer);
+        if (format) {
+            try {
+                inner = readArchive(buffer, { name, maxBytes: maxFileBytes }).bytes;
+            } catch {
+                return;
+            }
+        }
+        if (isBinaryBuffer(inner)) return;
         let text;
         try {
-            text = utf8.decode(await readFile(full));
+            text = utf8.decode(inner);
         } catch {
             return;
         }
@@ -423,10 +484,14 @@ export async function searchFiles({
  * The write is atomic: the bytes go to a file next to the target and the target is replaced
  * by a rename. A reader never sees half of a file, and a run that dies in the middle leaves
  * the old file and not a broken one.
- * @param {{ root: string, file: string, content: string, overwrite?: boolean, maxBytes?: number,
- *           backupDir?: string|null, force?: boolean }} options
+ *
+ * A compressed file (`.gz`, `.br`, `.bz`/`.bz2`, `.zip`) is written as text into the inner
+ * content and packed back into the same format; the other entries of a zip stay untouched.
+ * @param {{ root: string, file: string, content: string, entry?: string|null, overwrite?: boolean,
+ *           maxBytes?: number, backupDir?: string|null, force?: boolean }} options
  *   `force` writes the text without the check of the code (a fixture, a generated file).
- * @returns {Promise<{ rel: string, bytes: number, created: boolean, backupPath: string|null }>}
+ * @returns {Promise<{ rel: string, bytes: number, created: boolean, backupPath: string|null,
+ *           archive?: object }>}
  * @exports
  * @ai.hint io
  */
@@ -434,6 +499,7 @@ export async function writeTextFile({
     root,
     file,
     content,
+    entry = null,
     overwrite = true,
     maxBytes = 4 * 1024 * 1024,
     backupDir = null,
@@ -442,30 +508,58 @@ export async function writeTextFile({
     if (typeof content !== 'string') throw new Error('The content must be a string.');
     if (Buffer.byteLength(content) > maxBytes) throw new Error(`The content is bigger than the limit ${formatBytes(maxBytes)}.`);
     const { abs, rel } = await resolveInside(root, file, { forWrite: true, allowRoot: false });
+    const existing = await stat(abs).catch(() => null);
+    if (existing?.isDirectory()) throw new Error(`There is a directory on this path: ${rel}`);
+    if (existing && !overwrite) throw new Error(`The file already exists: ${rel} (overwrite=false).`);
+    const existingBytes = existing?.isFile() ? await readFile(abs) : null;
+    const format = archiveFormatOf(path.basename(abs), existingBytes);
     // **The check at the door.** A file that does not parse — a broken JSON, an unclosed
     // bracket, a string without an end, an `@use` of an ordinary CSS file — must not reach
     // the disk: the build fails on it later, and a turn of the agent is spent on it.
     // `force` writes the text as it is (a generated file, a fixture of a test).
     if (force !== true) {
-        const checked = checkCode(rel, content);
+        const checked = checkCode(format ? (entry || innerNameOf(rel)) : rel, content);
         if (checked.problems.length) {
             throw new Error(`The file ${rel} is not written: the text has ${checked.problems.length} problem(s) (${checked.kind}).\n${problemsText(checked.problems)}\nFix the text and write it again — or write it with force=true when the text is not meant to be parsed.`);
         }
     }
-    const existing = await stat(abs).catch(() => null);
-    if (existing?.isDirectory()) throw new Error(`There is a directory on this path: ${rel}`);
-    if (existing && !overwrite) throw new Error(`The file already exists: ${rel} (overwrite=false).`);
     let backupPath = null;
     if (existing?.isFile()) backupPath = await backup(abs, rel, backupDir);
+    if (format) {
+        const packed = writeArchive(Buffer.from(content, 'utf8'), {
+            name: path.basename(abs),
+            format,
+            entry,
+            original: existingBytes,
+            maxBytes: Math.max(ARCHIVE_MAX_BYTES, maxBytes),
+        });
+        await writeFileAtomic(abs, packed.bytes);
+        return {
+            rel,
+            bytes: Buffer.byteLength(content),
+            created: !existing,
+            backupPath,
+            archive: {
+                format: packed.format,
+                entry: packed.entry,
+                innerName: packed.innerName,
+                packedBytes: packed.bytes.length,
+            },
+        };
+    }
     await writeFileAtomic(abs, content);
     return { rel, bytes: Buffer.byteLength(content), created: !existing, backupPath };
 }
 
 /**
  * Replace a fragment of a file: once, or everywhere when `all` is set.
- * @param {{ root: string, file: string, search: string, replacement: string, all?: boolean,
- *           maxBytes?: number, backupDir?: string|null }} options
- * @returns {Promise<{ rel: string, replacements: number, bytes: number, backupPath: string|null }>}
+ *
+ * A compressed file is edited inside: the archive is unpacked in memory, the fragment is
+ * replaced in the inner text, and the file is packed back into the same format.
+ * @param {{ root: string, file: string, search: string, replacement: string, entry?: string|null,
+ *           all?: boolean, maxBytes?: number, backupDir?: string|null }} options
+ * @returns {Promise<{ rel: string, replacements: number, bytes: number, backupPath: string|null,
+ *           archive?: object }>}
  * @exports
  * @ai.hint io
  */
@@ -474,6 +568,7 @@ export async function replaceInFile({
     file,
     search,
     replacement,
+    entry = null,
     all = false,
     maxBytes = 4 * 1024 * 1024,
     backupDir = null,
@@ -484,11 +579,33 @@ export async function replaceInFile({
     const info = await stat(abs).catch(() => null);
     if (!info?.isFile()) throw new Error(`The file is not found: ${file}`);
     if (info.size > maxBytes) throw new Error(`The file is bigger than the limit ${formatBytes(maxBytes)}.`);
+    const raw = await readFile(abs);
+    const format = archiveFormatOf(path.basename(abs), raw);
+    let buffer = raw;
+    let archive = null;
+    if (format) {
+        try {
+            const unpacked = readArchive(raw, {
+                name: path.basename(abs),
+                entry,
+                maxBytes: Math.max(ARCHIVE_MAX_BYTES, maxBytes),
+            });
+            buffer = unpacked.bytes;
+            archive = {
+                format: unpacked.format,
+                entry: unpacked.entry,
+                innerName: unpacked.innerName,
+            };
+        } catch (error) {
+            throw new Error(`The compressed file ${rel} cannot be read: ${error?.message ?? error}`);
+        }
+        if (buffer.length > maxBytes) throw new Error(`The content ${archive.entry} inside ${rel} is bigger than the limit ${formatBytes(maxBytes)}.`);
+    }
     let text;
     try {
-        text = utf8.decode(await readFile(abs));
+        text = utf8.decode(buffer);
     } catch {
-        throw new Error(`The file ${rel} is not UTF-8.`);
+        throw new Error(archive ? `The content ${archive.entry} inside ${rel} is not UTF-8.` : `The file ${rel} is not UTF-8.`);
     }
     let needle = search;
     let next = replacement;
@@ -567,7 +684,30 @@ export async function replaceInFile({
     }
     if (count > 1 && !all) throw new Error(`The fragment occurs ${count} times; narrow the context or set all=true.`);
     const updated = all ? text.split(needle).join(next) : text.replace(needle, () => next);
+    if (Buffer.byteLength(updated) > maxBytes) throw new Error(`The content is bigger than the limit ${formatBytes(maxBytes)}.`);
     const backupPath = await backup(abs, rel, backupDir);
+    if (format && archive) {
+        const packed = writeArchive(Buffer.from(updated, 'utf8'), {
+            name: path.basename(abs),
+            format: archive.format,
+            entry: archive.entry,
+            original: raw,
+            maxBytes: Math.max(ARCHIVE_MAX_BYTES, maxBytes),
+        });
+        await writeFileAtomic(abs, packed.bytes);
+        return {
+            rel,
+            replacements: all ? count : 1,
+            bytes: Buffer.byteLength(updated),
+            backupPath,
+            archive: {
+                format: packed.format,
+                entry: packed.entry,
+                innerName: packed.innerName,
+                packedBytes: packed.bytes.length,
+            },
+        };
+    }
     await writeFileAtomic(abs, updated);
     return { rel, replacements: all ? count : 1, bytes: Buffer.byteLength(updated), backupPath };
 }
