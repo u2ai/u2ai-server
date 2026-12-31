@@ -81,6 +81,7 @@ test('the group of the house is a list of members with the limits of their conte
         'openai/gpt-6-luna',
         'anthropic/claude-haiku-5.5',
         'google/gemini-3.8-flash',
+        'google/gemini-helium',
         'minimax/minimax-m3.1-flash',
         'z-ai/glm-5.3-flashx',
         'deepseek/deepseek-v4.1-flash',
@@ -112,7 +113,7 @@ test('the peers of the group stand behind the model in the chain of the fallback
     const config = configFor();
     assert.deepEqual(
         groupLadder(config, 'openai/gpt-6-luna'),
-        ['anthropic/claude-haiku-5.5', 'google/gemini-3.8-flash', 'minimax/minimax-m3.1-flash', 'z-ai/glm-5.3-flashx', 'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-1214', 'qwen/qwen4-35b-a3b'],
+        ['anthropic/claude-haiku-5.5', 'google/gemini-3.8-flash', 'google/gemini-helium', 'minimax/minimax-m3.1-flash', 'z-ai/glm-5.3-flashx', 'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4.1-flash-1214', 'qwen/qwen4-35b-a3b'],
     );
     assert.ok(fallbackChain(config, 'openai/gpt-6-luna').includes('anthropic/claude-haiku-5.5'));
     // A model of no group keeps the chain of the house.

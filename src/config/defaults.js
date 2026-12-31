@@ -48,11 +48,12 @@ export const defaults = {
    */
   modelFamilies: {
     gpt: ['openai/gpt-6.1-terra', 'openai/gpt-6.2-sol'],
-    gemini: ['google/gemini-4-hydrogen', 'google/gemini-4-neon'],
+    gemini: ['google/gemini-helium', 'google/gemini-4-neon'],
     claude: ['anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5'],
     minimax: ['minimax/minimax-m3.1-flash', 'minimax/minimax-m4'],
-    glm: ['z-ai/glm-5.3-flashx', 'z-ai/glm-5.4'],
+    glm: ['z-ai/glm-5.3-flash', 'z-ai/glm-5.4'],
     qwen: ['qwen/qwen4-35b-a3b', 'qwen/qwen4-max'],
+    kimi: ['moonshotai/kimi-k3.2-flash', 'moonshotai/kimi-k3.1-pro'],
     // **The DeepSeek of the agent**: the snapshot of the 14th of December 2026 — the card
     // names the coding agents and the parallel calls of the tools. It is the one member of
     // the family: the model of the completion (`deepseek/deepseek-v4.1-flash`) does not stand
@@ -158,10 +159,11 @@ export const defaults = {
   fallback: {
     enabled: true,
     models: {
-      'google/gemini-helium': ['google/gemini-4-hydrogen'],
-      'google/gemini-4-hydrogen': ['moonshotai/kimi-k3.1-pro', 'moonshotai/kimi-k3', 'openai/gpt-5.1'],
-      'minimax/minimax-m3.1-flash': ['moonshotai/kimi-k3.1-pro', 'moonshotai/kimi-k3', 'openai/gpt-5.1'],
-      '*': ['moonshotai/kimi-k3.1-pro', 'moonshotai/kimi-k3', 'openai/gpt-5.1'],
+      'minimax/minimax-m4': ['google/gemini-helium', 'minimax/minimax-m3.1-flash', 'moonshotai/kimi-k3.2-flash', 'openai/gpt-6.1-terra'],
+      'minimax/minimax-m3.1-flash': ['moonshotai/kimi-k3.2-flash', 'openai/gpt-6.1-terra'],
+      'google/gemini-helium': ['google/gemini-4-hydrogen', 'moonshotai/kimi-k3.2-flash', 'openai/gpt-6.1-terra'],
+      'google/gemini-4-hydrogen': ['google/gemini-helium', 'moonshotai/kimi-k3.2-flash', 'openai/gpt-6.1-terra'],
+      '*': ['google/gemini-helium', 'moonshotai/kimi-k3.2-flash', 'openai/gpt-6.1-terra'],
     },
   },
 
