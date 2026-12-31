@@ -16,7 +16,7 @@ import { MAX_COMPLETION_CONTEXT_BYTES, MAX_COMPLETION_FRAME_BYTES } from '../sha
 export const defaults = {
   // --- API -----------------------------------------------------------------
   /** Text model of the agent roles and of the completion bridge. */
-  model: 'minimax/minimax-m3.1-flash',
+  model: 'deepseek/deepseek-v4.1-flash-1214',
   /** Endpoint of the text API; backends[] below can override it. */
   baseURL: 'https://routerai.ru/api/v1',
   apiKey: null,
@@ -318,7 +318,7 @@ export const defaults = {
      * A completion is a small action: the insertion of a few characters. The group of the
      * small models answers it — the cheapest model that fits the work.
      */
-    model: 'deepseek/deepseek-v4.1-flash',
+    model: 'deepseek/deepseek-v4.1-flash-1214',
     /**
      * The reasoning effort of the completion.
      *

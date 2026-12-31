@@ -62,8 +62,8 @@ test('the DeepSeek of the 14th of December is a model of the agent, and the comp
     assert.equal(snapEffort('none', getModelProfile(flash)), 'none');
     // The defaults are not changed: the house answers on its own models, and the completion
     // keeps the model of the completion — the two names differ by the date.
-    assert.equal(defaults.model, 'minimax/minimax-m3.1-flash');
-    assert.equal(defaults.completion.model, 'deepseek/deepseek-v4.1-flash');
+    assert.equal(defaults.model, 'deepseek/deepseek-v4.1-flash-1214');
+    assert.equal(defaults.completion.model, 'deepseek/deepseek-v4.1-flash-1214');
 });
 
 test('a reference names a group only with the prefix', () => {
@@ -124,9 +124,9 @@ test('the small actions of the service answer on the model of the completion', (
     const config = configFor();
     // The completion has its own model: the model of the agent does the work, and the
     // completion answers the caret. The two are separate.
-    assert.equal(defaults.completion.model, 'deepseek/deepseek-v4.1-flash');
+    assert.equal(defaults.completion.model, 'deepseek/deepseek-v4.1-flash-1214');
     assert.equal(defaults.roles.suggester.model, 'deepseek/deepseek-v4.1-flash');
     assert.equal(resolveRoleSettings(config, 'suggester').model, 'deepseek/deepseek-v4.1-flash');
     // The other roles keep the model of the run.
-    assert.equal(resolveRoleSettings(config, 'executor').model, 'minimax/minimax-m3.1-flash');
+    assert.equal(resolveRoleSettings(config, 'executor').model, 'deepseek/deepseek-v4.1-flash-1214');
 });
