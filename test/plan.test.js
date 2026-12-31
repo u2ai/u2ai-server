@@ -222,10 +222,12 @@ test('the turn budget is counted for every plan step: a stuck step is failed and
     const run = { id: 'plan-budget', cwd: ROOT, controller: new AbortController() };
     await agent.start(run, { type: 'start', command: 'run', prompt: 'do the work', cwd: ROOT, maxTurns: 2 });
 
-    // The plan tool is offered, and the write tools wait for the gate.
+    // The plan tool is offered, and the write tools are advertised but wait for the
+    // gate: the gate is in the catalog and holds the action tools until `write_ready`.
     const firstTools = (client.calls[0].tools ?? []).map((tool) => tool.name);
     assert.ok(firstTools.includes(PLAN_TOOL_NAME));
-    assert.ok(!firstTools.includes('write_file'));
+    assert.ok(firstTools.includes('write_ready'));
+    assert.ok(firstTools.includes('write_file'));
     // The planning turn is not counted to a step: the model gets the step block for `a`
     // in the next turn, and the step block for `b` after `a` is failed by the budget.
     const stepA = client.calls[1].input.some((item) => item.role === 'user' && /Current plan step[\s\S]*id: a/.test(JSON.stringify(item.content)));
