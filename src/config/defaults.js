@@ -18,7 +18,7 @@ export const defaults = {
   /** Text model of the agent roles and of the completion bridge. */
   model: 'deepseek/deepseek-v4.1-flash-1214',
   /** Endpoint of the text API; backends[] below can override it. */
-  baseURL: 'https://routerai.ru/api/v1',
+  baseURL: 'https://epicai.ru/v1',
   apiKey: null,
   organization: null,
   project: null,
@@ -96,6 +96,7 @@ export const defaults = {
    * is not set).
    */
   backends: [
+    { baseURL: 'https://epicai.ru/v1', env: 'EPICAI_API_KEY' },
     { baseURL: 'https://routerai.ru/api/v1', env: 'ROUTERAI_API_KEY' },
     { baseURL: 'https://api.proxyapi.ru/v1', env: 'PROXYAPI_API_KEY' },
     { baseURL: 'https://sprutdock.ru/v1', env: 'SPRUTDOCK_API_KEY' },
@@ -112,7 +113,9 @@ export const defaults = {
    * body?, supports? }. The key may live in the environment: the entry names the variable
    * in `env`.
    */
-  completionBackends: [],
+  completionBackends: [
+    { baseURL: 'https://epicai.ru/v1', env: 'EPICAI_COMPLETIONS_API_KEY' },
+  ],
   /** Per-model host lists: { "<model>": [{ baseURL, apiKey?, prefix?, vendor?, suffix?, type? }] }. */
   modelsBackends: {},
   /**

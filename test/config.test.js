@@ -165,7 +165,7 @@ test('the gateway switches of the model are on by default and validated', () => 
 });
 
 test('the completion may have its own endpoint and its own key', () => {
-    assert.deepEqual(defaults.completionBackends, []);
+  assert.deepEqual(defaults.completionBackends, [{ baseURL: 'https://epicai.ru/v1', env: 'EPICAI_COMPLETIONS_API_KEY' }]);
     const config = {
         ...defaults,
         completionBackends: [{ baseURL: 'http://127.0.0.1:11434/v1', apiKey: 'local-key' }],
