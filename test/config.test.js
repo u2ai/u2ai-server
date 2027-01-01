@@ -145,9 +145,9 @@ test('a config file is read as lossless JSON5 and written back without losing nu
 
   const mcpFile = path.join(home, 'mcp5.json');
   await writeFile(mcpFile, `{
-    // JSON5 MCP servers
+    // JSON5/JSON6 MCP servers
     servers: [
-      { name: 'probe', command: 'node', timeoutMs: 9007199254740993, },
+      { name: 'probe', command: 'node', timeoutMs: 9_007_199_254_740_993, },
     ],
   }`, 'utf8');
   const servers = await readMcpFile(mcpFile);
