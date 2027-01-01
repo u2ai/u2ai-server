@@ -47,7 +47,10 @@ export const defaults = {
    * when the first one refuses.
    */
   modelFamilies: {
-    gpt: ['openai/gpt-6.1-terra', 'openai/gpt-6.2-sol'],
+    // The GPT ladder: Terra, then Sol, then the exceptional Astra. Astra is the rank above
+    // the head of the family: it is reached by name (the media review tool asks for it),
+    // never by the cheapest-member choice, the fallback or an automatic escalation.
+    gpt: ['openai/gpt-6.1-terra', 'openai/gpt-6.2-sol', 'openai/gpt-6.3-astra'],
     gemini: ['google/gemini-helium', 'google/gemini-4-neon'],
     claude: ['anthropic/claude-haiku-5.5', 'anthropic/claude-sonnet-5.5'],
     minimax: ['minimax/minimax-m3.1-flash', 'minimax/minimax-m4'],

@@ -140,9 +140,9 @@ export async function chooseTool({ ask, task, contextText = '', tools = [] } = {
  * @exports
  * @ai.hint io
  */
-export async function callTool(name, args = {}, { root, config = null, signal = null } = {}) {
+export async function callTool(name, args = {}, { root, config = null, signal = null, client = null } = {}) {
     try {
-        const out = await executeTool(name, args, { root, config, signal });
+        const out = await executeTool(name, args, { root, config, signal, client });
         return {
             ok: true,
             name,
@@ -167,9 +167,9 @@ export async function callTool(name, args = {}, { root, config = null, signal = 
  * @exports
  * @ai.hint io
  */
-export async function runTooler({ ask, task, contextText = '', tools = [], root, config = null, signal = null } = {}) {
+export async function runTooler({ ask, task, contextText = '', tools = [], root, config = null, signal = null, client = null } = {}) {
     const choice = await chooseTool({ ask, task, contextText, tools });
     if (!choice.tool) return { ...choice, result: null };
-    const result = await callTool(choice.tool, choice.arguments, { root, config, signal });
+    const result = await callTool(choice.tool, choice.arguments, { root, config, signal, client });
     return { ...choice, result };
 }

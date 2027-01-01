@@ -31,8 +31,11 @@ test('a reference names a family only with the prefix', () => {
 
 test('a family answers with the cheapest member that takes the effort', () => {
     const config = configFor();
-    assert.deepEqual(familyModels(config, 'gpt'), ['openai/gpt-6.1-terra', 'openai/gpt-6.2-sol']);
+    assert.deepEqual(familyModels(config, 'gpt'), ['openai/gpt-6.1-terra', 'openai/gpt-6.2-sol', 'openai/gpt-6.3-astra']);
     assert.equal(resolveModelRef('family:gpt', config), 'openai/gpt-6.1-terra');
+    assert.equal(resolveModelRef('family:gpt', config, { rank: 2 }), 'openai/gpt-6.3-astra');
+    assert.deepEqual(familyLadder(config, 'openai/gpt-6.1-terra'), ['openai/gpt-6.2-sol']);
+    assert.deepEqual(familyLadder(config, 'openai/gpt-6.2-sol'), []);
     const ladder = {
         ...config,
         modelFamilies: { mixed: ['openai/gpt-6.1-terra', 'openai/gpt-6.1-sol'] },

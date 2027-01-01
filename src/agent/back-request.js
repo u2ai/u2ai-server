@@ -33,7 +33,7 @@
 import { readFile } from 'node:fs/promises';
 import { parseResponse, textPart } from '@u2ai/shared/openai-responses';
 import { applyHunks, hasHunkHeaders, hunksOf, fragmentOf, stateBlock } from '@u2ai/shared/fs-file-state';
-import { writeBudgetFor } from '@u2ai/shared/model';
+import { isExceptionalModel, writeBudgetFor } from '@u2ai/shared/model';
 import { resolveModelRef, familyLadder } from '@u2ai/shared/model-refs';
 import { resolveInside } from './access.js';
 import { webRulesText } from './web.js';
@@ -386,13 +386,15 @@ export function strongerModelFor(runModel, config = null, { effort = null } = {}
             const members = list.map((item) => String(item ?? '').trim()).filter(Boolean);
             const at = members.findIndex((item) => item === run || bareModel(item) === wantedBare);
             if (at < 0) continue;
-            const next = members[at + 1];
+            // The exceptional model is not the next rung of the ordinary escalation: a
+            // hard write stays inside the family until a caller names Astra explicitly.
+            const next = members.slice(at + 1).find((item) => !isExceptionalModel(item));
             if (!next) continue;
             return inStyleOf(run, next);
         }
     }
     const ladder = familyLadder(config, run);
-    if (ladder.length) return inStyleOf(run, ladder[0]);
+    if (ladder.length) return inStyleOf(run, ladder.find((item) => !isExceptionalModel(item)) ?? '');
     return null;
 }
 

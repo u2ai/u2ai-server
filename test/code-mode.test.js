@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import sharp from 'sharp';
 
 import { executeTool, TOOL_SPECS, TOOL_NAMES, toolAllowed, toolCategory, toolRisk } from '../src/tools/tools.js';
 import { runCodeModeWorker } from '@u2ai/shared/code-mode';
@@ -156,6 +157,37 @@ test('a program that is not valid says so and writes nothing', async () => {
     try {
         const out = await executeTool('code_mode', { code: 'const = ;' }, { root, config: { tools: {} } });
         assert.match(out.text, /did not run/);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test('a program of the server reads the frames of an animation through the media library', async () => {
+    const solid = async (value) => await sharp(Buffer.alloc(4 * 4 * 4, value), {
+        raw: { width: 4, height: 4, channels: 4 },
+    }).png().toBuffer();
+    const first = await solid(200);
+    const second = await solid(100);
+    const gif = await sharp([first, second], { join: { across: 1, animated: true } })
+        .gif({ loop: 0, delay: [120, 80] })
+        .toBuffer();
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-media-'));
+    try {
+        const out = await executeTool('code_mode', {
+            code: `
+                const frames = await library.call('media.frames', [{ media: '${gif.toString('base64')}' }]);
+                return {
+                    ok: frames.ok,
+                    count: frames.frames,
+                    images: frames.images.length,
+                    first: String(frames.images[0]?.dataUrl ?? '').slice(0, 22),
+                };
+            `,
+        }, { root, config: { tools: {} } });
+        assert.match(out.text, /The program ran/);
+        assert.match(out.text, /"ok": true/);
+        assert.match(out.text, /"count": 2/);
+        assert.match(out.text, /data:image\/png;base64,/);
     } finally {
         await rm(root, { recursive: true, force: true });
     }

@@ -174,7 +174,7 @@ export function roleToolNames(config = null, role = 'agent') {
  * @returns {Promise<{ ok: boolean, name: string, text: string, data: object|null, error: string|null }>}
  * @ai.hint io
  */
-async function callRoleTool(name, args, { root, config = null, signal = null, proxy = null } = {}) {
+async function callRoleTool(name, args, { root, config = null, signal = null, proxy = null, client = null } = {}) {
     if (proxy && typeof proxy.has === 'function' && proxy.has(name)) {
         const answer = await proxy.call(name, args);
         return {
@@ -185,7 +185,7 @@ async function callRoleTool(name, args, { root, config = null, signal = null, pr
             error: answer?.error ?? null,
         };
     }
-    return await callTool(name, args, { root, config, signal });
+    return await callTool(name, args, { root, config, signal, client });
 }
 
 /**
@@ -294,7 +294,7 @@ export function createRoleAsk({
                     input.push({ type: 'function_call_output', call_id: subId, output: String(report) });
                     continue;
                 }
-                const result = await callRoleTool(call.name, call.arguments, { root, config, signal, proxy });
+                const result = await callRoleTool(call.name, call.arguments, { root, config, signal, proxy, client });
                 calls.push({ name: call.name, arguments: call.arguments, ok: result.ok, text: result.text });
                 const id = call.apiCallId ?? call.callId ?? call.id ?? null;
                 input.push({ type: 'function_call', call_id: id, name: call.name, arguments: call.raw ?? JSON.stringify(call.arguments ?? {}) });
@@ -430,7 +430,7 @@ export async function runRole(role, {
     if (role === 'director') return planWork({ ask, task, analysis, contextText: contextText ?? '' });
     if (role === 'executor') return executePlan({ ask, task, plan, contextText: contextText ?? '' });
     if (role === 'tooler') {
-        return runTooler({ ask, task, contextText: contextText ?? '', tools: catalog, root, config, signal });
+        return runTooler({ ask, task, contextText: contextText ?? '', tools: catalog, root, config, signal, client });
     }
     return suggestAnswer({ ask, task, contextText: contextText ?? '' });
 }

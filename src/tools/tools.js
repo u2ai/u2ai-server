@@ -39,6 +39,7 @@ import { createFlatFileSystem, FLATFS_LIMITS } from '@u2ai/shared/fs-flatfs';
 import { fragmentOf, stateBlock } from '@u2ai/shared/fs-file-state';
 import { sniffType } from '@u2ai/shared/data-urls';
 import { isJxlBytes, jxlDecodePng } from '@u2ai/shared/media-jxl';
+import { ASTRA_MODEL, mediaReviewText, reviewMedia } from '@u2ai/shared/media-review';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ARCHIVE_MAX_BYTES, archiveFormatOf, readArchive } from '@u2ai/shared/archive';
@@ -580,6 +581,27 @@ export const TOOL_SPECS = Object.freeze({
         parameters: schema({
             path: str('The picture to look at, relative to the working directory.'),
         }),
+    },
+    review_media: {
+        category: 'read',
+        group: 'fs',
+        risk: 'low',
+        description: 'Watch a video, an animation or a picture with the exceptional vision model '
+            + 'of the house (`openai/gpt-6.3-astra`): the frames are extracted in memory by '
+            + 'WebCodecs (MP4/WebM/MKV video, GIF, WebP, APNG, animated JPEG XL; a still picture '
+            + 'is read as one frame) and attached to a narrow request. The model sees the sequence '
+            + 'as a whole and answers with a report: a summary, the problems (where, what, why, '
+            + 'the fix) and the tasks that remain for the other agents. Use it for a video or an '
+            + 'animation, or when a picture needs a deep visual review of the design; for a plain '
+            + 'look at a still picture use `view_image`. The latest Gemini models also take video '
+            + 'and can be named with `model`; when Astra does not answer, the review falls back to '
+            + 'them. The tool reads only: it changes no file.',
+        parameters: schema({
+            path: str('The video, animation or picture to review, relative to the working directory.'),
+            question: nullableStr('What the agent wants to know about the media (optional).'),
+            frames: nullableInt('How many evenly spaced frames to sample from a video or an animation (1..64, default 12).'),
+            model: nullableStr('The vision model to ask; null keeps openai/gpt-6.3-astra (the latest Gemini models also take video and may be named here).'),
+        }, ['question', 'frames', 'model']),
     },
     screenshot: {
         category: 'read',
@@ -2267,6 +2289,37 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             // base64 of it. The model still gets the data URL in the text.
             const preview = await picturePreview(modelBytes, rel);
             return { text: lines.join('\n'), data: { path: rel, mime, sourceMime, bytes: bytes.length, dataUrl, preview } };
+        },
+        review_media: async () => {
+            const file = String(params.path ?? '').trim();
+            if (!file) throw new Error('The path of the media to review is needed.');
+            const abs = await resolveInside(root, file, { allowRoot: false });
+            const bytes = await readFile(abs.abs);
+            const count = Number.isSafeInteger(Number(params.frames)) && Number(params.frames) > 0
+                ? Math.min(Number(params.frames), 64)
+                : null;
+            const result = await reviewMedia({
+                client,
+                model: params.model ? String(params.model) : ASTRA_MODEL,
+                media: bytes,
+                path: abs.rel,
+                question: String(params.question ?? ''),
+                count,
+                maxFrames: count,
+                signal,
+            });
+            if (!result.ok) throw new Error(result.error ?? 'The media review failed.');
+            const text = mediaReviewText(result);
+            return {
+                text,
+                data: {
+                    path: abs.rel,
+                    model: result.model,
+                    frames: result.frames,
+                    review: result.data,
+                    raw: result.text,
+                },
+            };
         },
         screenshot: async () => {
             const shot = await screenshotPage({
