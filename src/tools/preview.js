@@ -14,12 +14,14 @@
  *   when it fits. A picture that cannot be cut (a format sharp does not know) has no
  *   preview, and the panel shows the text as before.
  *
- * @depends sharp (optional)
+ * @depends sharp (optional), shared/media-jxl
  * @usedBy tools/tools
  * @exports PREVIEW_LIMIT, picturePreview
  * @ai.tags picture, preview, panel, tools
  * @ai.hint io
  */
+
+import { isJxlBytes, jxlToPng } from '@u2ai/shared/media-jxl';
 
 /** The most bytes of the base64 of a preview: it has to fit a string of the frame. */
 export const PREVIEW_LIMIT = 56 * 1024;
@@ -37,6 +39,14 @@ const SIDES = [640, 480, 320, 200];
  * @ai.hint io
  */
 export async function picturePreview(bytes, path = '') {
+    let source = bytes;
+    if (isJxlBytes(source)) {
+        try {
+            source = await jxlToPng(source);
+        } catch {
+            return null;
+        }
+    }
     let sharp;
     try {
         sharp = (await import('sharp')).default;
@@ -46,7 +56,7 @@ export async function picturePreview(bytes, path = '') {
     }
     for (const side of SIDES) {
         try {
-            const out = await sharp(bytes, { animated: false })
+            const out = await sharp(source, { animated: false })
                 .rotate()
                 .resize({ width: side, height: side, fit: 'inside', withoutEnlargement: true })
                 .flatten({ background: '#ffffff' })

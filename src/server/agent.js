@@ -76,6 +76,7 @@ import { memoryNote } from '../tools/memory.js';
 import { SERVER_SUBAGENT_NAMES, subagentNote, createSubagentSpawner } from '../agent/subagent.js';
 import { VISION_INSTRUCTIONS } from '@u2ai/shared/vision';
 import { sniffType, looksLikeFormatRefusal, sanitizeRequestInput } from '@u2ai/shared/data-urls';
+import { isJxlBytes, jxlDecodePng } from '@u2ai/shared/media-jxl';
 import { isArchiveName } from '@u2ai/shared/archive';
 import { CLIENT_TOOL_SEPARATOR } from '../shared/protocol.js';
 
@@ -139,6 +140,41 @@ export function attachmentParts(frame) {
     const images = Array.isArray(frame?.images) ? frame.images : [];
     const files = Array.isArray(frame?.files) ? frame.files : [];
     for (const item of [...images, ...files]) {
+        const part = attachmentPart(item);
+        if (part) list.push(part);
+    }
+    return list;
+}
+
+/**
+ * The attachments with JPEG XL decoded to PNG: a provider does not take `image/jxl`,
+ * and the model sees the picture as an `input_image` without a temporary file.
+ * @param {object} frame the frame of the client
+ * @returns {Promise<object[]>}
+ * @exports
+ * @ai.hint io
+ */
+export async function attachmentPartsAsync(frame) {
+    const list = [];
+    const images = Array.isArray(frame?.images) ? frame.images : [];
+    const files = Array.isArray(frame?.files) ? frame.files : [];
+    for (const item of [...images, ...files]) {
+        if (item && typeof item === 'object') {
+            const data = String(item.data ?? item.base64 ?? '').trim();
+            if (data) {
+                const bytes = Buffer.from(data, 'base64');
+                const sniffed = sniffType(bytes, String(item.mime ?? item.type ?? '').trim());
+                if (isJxlBytes(bytes) || sniffed.mime === 'image/jxl') {
+                    try {
+                        const decoded = await jxlDecodePng(bytes);
+                        list.push(imagePart(decoded.png, 'image/png'));
+                        continue;
+                    } catch {
+                        // Fall through to the ordinary attachment note.
+                    }
+                }
+            }
+        }
         const part = attachmentPart(item);
         if (part) list.push(part);
     }
@@ -2234,17 +2270,17 @@ export function createServerAgent({
         const pushInput = (line) => {
             input.push({ role: 'user', content: [textPart(String(line ?? ''))] });
         };
-        const takeSteering = () => {
+        const takeSteering = async () => {
             if (frame?.command === 'chat' || !Array.isArray(run?.queue)) return;
             while (run.queue.length) {
                 const item = run.queue.shift();
                 const message = typeof item === 'string' ? { text: item } : item;
                 if (!message || typeof message !== 'object') continue;
-                input.push({ role: 'user', content: [textPart(String(message.text ?? '')), ...attachmentParts(message)] });
+                input.push({ role: 'user', content: [textPart(String(message.text ?? '')), ...(await attachmentPartsAsync(message))] });
             }
         };
         for (let turn = 1; ; turn += 1) {
-            takeSteering();
+            await takeSteering();
             const next = typeof frame?.model === 'string' && frame.model.trim() ? frame.model.trim() : null;
             if (next && next !== current) {
                 const previous = current;
@@ -2436,7 +2472,7 @@ export function createServerAgent({
             const trimmed = String(message.text ?? '').trim();
             if (!trimmed) continue;
             if (/^\/(?:exit|quit|stop)$/i.test(trimmed)) return;
-            input.push({ role: 'user', content: [textPart(trimmed), ...attachmentParts(message)] });
+            input.push({ role: 'user', content: [textPart(trimmed), ...(await attachmentPartsAsync(message))] });
             const answer = await complete(run, frame, { input, tools, system, signal, maxTurns, changes, state });
             if (answer.text) input.push({ role: 'assistant', content: [textPart(answer.text)] });
         }
@@ -2575,7 +2611,7 @@ export function createServerAgent({
                 // a picture goes as an image part, and a text goes as text. The type is
                 // decided by the **bytes**, not by the name of the file: a picture that
                 // came as `application/octet-stream` is still a picture.
-                const content = [textPart(prompt), ...attachmentParts(frame)];
+                const content = [textPart(prompt), ...(await attachmentPartsAsync(frame))];
                 // **The continuation.** The run that stopped at the limit of the turns
                 // keeps its conversation — so the work continues from the point where it
                 // stopped, and the model sees what it has already done. Without it the

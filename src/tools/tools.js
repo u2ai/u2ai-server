@@ -38,6 +38,7 @@ import { createAccess } from '@u2ai/shared/access';
 import { createFlatFileSystem, FLATFS_LIMITS } from '@u2ai/shared/fs-flatfs';
 import { fragmentOf, stateBlock } from '@u2ai/shared/fs-file-state';
 import { sniffType } from '@u2ai/shared/data-urls';
+import { isJxlBytes, jxlDecodePng } from '@u2ai/shared/media-jxl';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ARCHIVE_MAX_BYTES, archiveFormatOf, readArchive } from '@u2ai/shared/archive';
@@ -2245,21 +2246,27 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             // The тип — по байтам, а не по расширению: имя файла это утверждение, байты это
             // факт.
             const sniffed = sniffType(bytes, '');
-            const mime = sniffed.mime || 'image/png';
+            const sourceMime = sniffed.mime || 'image/png';
             const rel = abs.rel;
-            const dataUrl = `data:${mime};base64,${bytes.toString('base64')}`;
+            // JPEG XL is not accepted by model providers: decode it to PNG in memory and
+            // give the model a data URL it can see without a temporary file.
+            const modelBytes = isJxlBytes(bytes) || sourceMime === 'image/jxl'
+                ? (await jxlDecodePng(bytes)).png
+                : bytes;
+            const mime = isJxlBytes(bytes) || sourceMime === 'image/jxl' ? 'image/png' : sourceMime;
+            const dataUrl = `data:${mime};base64,${modelBytes.toString('base64')}`;
             // The data URL идёт в текст ответа — дом узнает её и отдаст модели как
             // картинку. The модель увидит картинку, а не строку букв.
             const lines = [
                 `The picture is ready: ${rel}`,
-                `type: ${mime}`,
+                `type: ${mime}${mime !== sourceMime ? ` (decoded from ${sourceMime})` : ''}`,
                 `bytes: ${bytes.length}`,
                 dataUrl,
             ];
             // The preview is for the panel: the user sees the picture itself, and not the
             // base64 of it. The model still gets the data URL in the text.
-            const preview = await picturePreview(bytes, rel);
-            return { text: lines.join('\n'), data: { path: rel, mime, bytes: bytes.length, dataUrl, preview } };
+            const preview = await picturePreview(modelBytes, rel);
+            return { text: lines.join('\n'), data: { path: rel, mime, sourceMime, bytes: bytes.length, dataUrl, preview } };
         },
         screenshot: async () => {
             const shot = await screenshotPage({
