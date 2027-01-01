@@ -252,6 +252,8 @@ export const defaults = {
     engine: 'auto',
     /** The path of the browser, when the usual places do not hold it. */
     executable: null,
+    /** The path of the `ego-browser` command used to record a page, when PATH does not hold it. */
+    egoBrowser: null,
     /** How long one call of the browser may take, in milliseconds. */
     timeoutMs: 45_000,
     /** The frame of the picture of the page: the width and the height in pixels. */

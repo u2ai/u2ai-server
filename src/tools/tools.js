@@ -16,6 +16,8 @@
  * @exports TOOL_SPECS, TOOL_NAMES, TOOL_CATEGORIES, TOOL_RISKS, TOOL_ALIASES, toolDefinitions,
  *          describeTool, toolCategory, toolRisk, toolsByCategory, toolAllowed, resolveToolName,
  *          needsApproval, executeToolRequest, executeTool
+ *
+ * @changed 2027-01-01 `record_page`: запись страницы в Ego-браузере и обзор записи моделью.
  * @ai.tags tools, catalog, schema
  * @ai.hint io
  */
@@ -47,7 +49,7 @@ import { scanWorkspace, formatWorkspace } from './context.js';
 import { collectRoleContext } from '../agent/context.js';
 import { readSkill, skillsDirectory } from '../agent/skills.js';
 import { suggest } from './suggest.js';
-import { screenshotPage } from './browser.js';
+import { screenshotPage, recordPage } from './browser.js';
 import { searchWeb } from './websearch.js';
 import { openBrowser, runBackground } from './devices.js';
 import {
@@ -594,13 +596,14 @@ export const TOOL_SPECS = Object.freeze({
             + 'the fix) and the tasks that remain for the other agents. Use it for a video or an '
             + 'animation, or when a picture needs a deep visual review of the design; for a plain '
             + 'look at a still picture use `view_image`. The latest Gemini models also take video '
-            + 'and can be named with `model`; when Astra does not answer, the review falls back to '
-            + 'them. The tool reads only: it changes no file.',
+            + 'and can be named with `model` (`gemini`, or `google/gemini-4-hydrogen`); when Astra '
+            + 'does not answer, the review falls back to them. A page recorded by `record_page` is '
+            + 'read here too. The tool reads only: it changes no file.',
         parameters: schema({
             path: str('The video, animation or picture to review, relative to the working directory.'),
             question: nullableStr('What the agent wants to know about the media (optional).'),
             frames: nullableInt('How many evenly spaced frames to sample from a video or an animation (1..64, default 12).'),
-            model: nullableStr('The vision model to ask; null keeps openai/gpt-6.3-astra (the latest Gemini models also take video and may be named here).'),
+            model: nullableStr('The vision model to ask; null keeps openai/gpt-6.3-astra. `gemini` or a Gemini model name such as google/gemini-4-hydrogen asks the Gemini family.'),
         }, ['question', 'frames', 'model']),
     },
     screenshot: {
@@ -615,6 +618,31 @@ export const TOOL_SPECS = Object.freeze({
             width: nullableInt('The width of the picture in pixels. The default is 1440.'),
             height: nullableInt('The height of the picture in pixels. The default is 900.'),
         }, ['path', 'output', 'url', 'width', 'height']),
+    },
+    record_page: {
+        category: 'read',
+        group: 'browser',
+        risk: 'low',
+        description: 'Record a page of the working directory or a live address as a WebM video (or GIF) '
+            + 'with the Ego browser: an isolated task space of `ego-browser` opens the page, the CDP '
+            + 'screencast captures the frames and WebCodecs packs them into the movie inside the working '
+            + 'directory. Use it when a screenshot cannot show what happens between frames: an animation, '
+            + 'a transition, a hover, a layout jump. With `review: true` the recorded frames go to the '
+            + 'vision review of the house: `openai/gpt-6.3-astra` by default, or a Gemini model named in '
+            + '`model` (`gemini` picks the latest video Gemini; for example `google/gemini-4-hydrogen`); '
+            + '`question` says what to look for. Without review the tool only records and names the file, '
+            + 'which `review_media` can watch later.',
+        parameters: schema({
+            path: nullableStr('The HTML page to record, relative to the working directory (for example `index.html`). Null = the entry point of the project.'),
+            url: nullableStr('A live address of the page, for example the dev server (http://localhost:5173/). Null = the page of the working directory.'),
+            output: nullableStr('Where to write the recording, relative to the working directory. Null = .ai/shots/page-<time>.webm. The extension picks the format: .webm or .gif.'),
+            duration_ms: nullableInt('How long to record, in milliseconds (100..60000, default 3000).'),
+            width: nullableInt('The width of the viewport in pixels. The default is the browser viewport of the config (1280).'),
+            height: nullableInt('The height of the viewport in pixels. The default is the browser viewport of the config (720).'),
+            review: bool('Record and immediately review the movie with the vision model. The default is false.'),
+            model: nullableStr('The vision model for the review: null = openai/gpt-6.3-astra (the latest Gemini models also take video; `gemini` picks the latest of them).'),
+            question: nullableStr('What the review should look for in the recording, for example the animation that may jump (optional).'),
+        }, ['path', 'url', 'output', 'duration_ms', 'width', 'height', 'review', 'model', 'question']),
     },
     call_ai_memory: {
         category: 'read',
@@ -1278,6 +1306,9 @@ async function stateOf(root, file, title, options = {}) {
         case 'web_check': return data?.ok ? 'web check passed' : `web check: ${data?.errors?.length ?? 0} error(s)`;
         case 'skills_search': return `searched GitHub for ${args.query ?? ''}`.trim();
         case 'skills_install': return `installed ${data?.installed?.length ?? 0} skill(s)`;
+        case 'screenshot': return rel ? `shot ${rel}` : 'shot the page';
+        case 'record_page': return rel ? `recorded ${rel}` : 'recorded the page';
+        case 'review_media': return rel ? `reviewed ${rel}` : 'reviewed the media';
         case 'fetch_url': return `read ${data?.url ?? args.url ?? 'the page'}`;
         case 'subagent': return `handed work to the sub-agent ${args.role ?? ''}`.trim();
         case 'ai_image': return `${args.command === 'help' ? 'read the help of' : 'ran'} ai-image ${args.command ?? ''}`.trim();
@@ -2340,6 +2371,56 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 lines.push('', 'What the page says about itself:', shot.log);
             }
             return { text: lines.join('\n'), data: shot };
+        },
+        record_page: async () => {
+            const durationMs = Number.isSafeInteger(Number(params.duration_ms)) && Number(params.duration_ms) > 0
+                ? Math.min(60_000, Math.max(100, Number(params.duration_ms)))
+                : 3000;
+            const recorded = await recordPage({
+                root,
+                config: config ?? {},
+                page: params.path ?? null,
+                output: params.output ?? '',
+                url: params.url ?? null,
+                width: params.width ?? null,
+                height: params.height ?? null,
+                durationMs,
+            });
+            const lines = [
+                `The recording of the page is ready: ${recorded.rel}`,
+                `bytes: ${recorded.bytes}`,
+                `frames: ${recorded.frames}`,
+                `duration: ${recorded.duration} ms`,
+                `size: ${recorded.width}x${recorded.height}`,
+                `engine: ${recorded.engine}`,
+            ];
+            let review = null;
+            if (params.review) {
+                if (!client || typeof client.responses?.create !== 'function') {
+                    lines.push('', 'The vision review is not available in this run; the recording is saved and can be reviewed later with review_media.');
+                } else {
+                    const bytes = await readFile(recorded.path);
+                    review = await reviewMedia({
+                        client,
+                        model: params.model ? String(params.model) : ASTRA_MODEL,
+                        media: bytes,
+                        path: recorded.rel,
+                        question: String(params.question ?? ''),
+                        signal,
+                    });
+                    if (!review.ok) lines.push('', `The media review did not answer: ${review.error}.`);
+                    else lines.push('', mediaReviewText(review));
+                }
+            }
+            return {
+                text: lines.join('\n'),
+                data: {
+                    ...recorded,
+                    review: review?.data ?? null,
+                    model: review?.model ?? null,
+                    reviewOk: review ? review.ok : null,
+                },
+            };
         },
         call_ai_memory: async () => {
             const name = String(params.tool ?? '').trim();

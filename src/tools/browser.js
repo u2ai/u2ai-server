@@ -19,7 +19,7 @@
  * @depends node:path, node:fs/promises, node:os, node:http, tools/terminal, agent/access
  * @usedBy tools/tools
  * @exports chromiumCandidates, egoCandidates, findEgo, findChromium, resolveEngine,
- *          chromeArgs, startStaticServer, screenshotPage
+ *          chromeArgs, startStaticServer, screenshotPage, recordPage
  * @ai.tags browser, screenshot, vision
  * @ai.hint io
  * @changed 2026-11-16 Зрение MCP-сервера: снимок страницы рабочего каталога.
@@ -33,6 +33,7 @@ import os from 'node:os';
 import { runProgram } from './terminal.js';
 import { resolveInside } from '../agent/access.js';
 import { collectPageDiagnostics, diagnosticsText } from './cdp.js';
+import { recordEgoVideo } from '@u2ai/shared/media-browser-recording';
 
 /** The Chromium builds of the desktop: Chrome and Edge, in the usual places. */
 const CHROME_WIN = [
@@ -296,6 +297,73 @@ export async function entryPage(root) {
         if (found) return name;
     }
     return null;
+}
+
+export async function recordPage({
+    root,
+    config = {},
+    env = process.env,
+    page = null,
+    output = '',
+    width = null,
+    height = null,
+    durationMs = 3000,
+    url = null,
+    record = recordEgoVideo,
+} = {}) {
+    if (page && !/\.html?$/i.test(String(page))) {
+        throw new Error(`The recording takes an HTML page, not the resource ${page}.`);
+    }
+    if (page) {
+        const { abs } = await resolveInside(root, page, { allowRoot: false });
+        if (!(await stat(abs).then((info) => info.isFile()).catch(() => false))) {
+            throw new Error(`The page to record was not found: ${page}`);
+        }
+    }
+    const asked = String(output ?? '').trim();
+    const normalized = asked && !path.extname(asked) ? `${asked}.webm` : asked;
+    const target = normalized
+        ? (await resolveInside(root, normalized, { forWrite: true, allowRoot: false })).abs
+        : path.join(root, '.ai', 'shots', `page-${Date.now().toString(36)}.webm`);
+    const viewport = config?.browser?.viewport ?? {};
+    const widthPx = Number.isFinite(Number(width)) && Number(width) > 0
+        ? Math.round(Number(width))
+        : (Number.isFinite(Number(viewport.width)) && Number(viewport.width) > 0 ? Math.round(Number(viewport.width)) : 1280);
+    const heightPx = Number.isFinite(Number(height)) && Number(height) > 0
+        ? Math.round(Number(height))
+        : (Number.isFinite(Number(viewport.height)) && Number(viewport.height) > 0 ? Math.round(Number(viewport.height)) : 720);
+    const live = String(url ?? config?.browser?.url ?? '').trim();
+    const server = live ? null : await startStaticServer(root);
+    try {
+        const entry = live ? '' : (page || await entryPage(root));
+        if (!live && !entry) throw new Error('No page was found: the project has no index.html.');
+        const address = live || `${server.url}/${entry.split('/').map(encodeURIComponent).join('/')}`;
+        const recorded = await record({
+            url: address,
+            output: target,
+            durationMs,
+            width: widthPx,
+            height: heightPx,
+            executable: config?.browser?.egoBrowser ?? null,
+            env,
+            cwd: root,
+        });
+        const { rel } = await resolveInside(root, path.relative(root, target), { allowRoot: false });
+        return {
+            path: target,
+            rel,
+            bytes: recorded.bytes,
+            engine: recorded.engine,
+            url: address,
+            frames: recorded.frames,
+            duration: recorded.duration,
+            width: recorded.width,
+            height: recorded.height,
+            format: recorded.format,
+        };
+    } finally {
+        await server?.close();
+    }
 }
 
 /**

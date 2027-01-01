@@ -351,13 +351,14 @@ test('the copy refuses a tree with a secret', async () => {
 });
 
 test('the catalog holds the file system tools, the terminal ones and the context ones', () => {
-  assert.equal(TOOL_NAMES.length, 56);
+  assert.equal(TOOL_NAMES.length, 57);
   for (const name of TOOL_NAMES) assert.ok(TOOL_SPECS[name], name);
   assert.equal(toolCategory('write_file'), 'write');
   assert.equal(toolCategory('read_file'), 'read');
   assert.equal(toolCategory('run_command'), 'exec');
   assert.equal(toolCategory('scan_workspace'), 'read');
   assert.equal(toolCategory('screenshot'), 'read');
+  assert.equal(toolCategory('record_page'), 'read');
   // The search of the web reads the network and writes nothing.
   assert.equal(toolCategory('web_search'), 'read');
   assert.equal(toolRisk('web_search'), 'low');
@@ -404,7 +405,7 @@ test('the catalog holds the file system tools, the terminal ones and the context
 
 test('the definitions of the tools are ready for the request', () => {
   const defs = toolDefinitions();
-  assert.equal(defs.length, 56);
+  assert.equal(defs.length, 57);
   for (const def of defs) {
     assert.equal(def.type, 'function');
     assert.ok(def.name);

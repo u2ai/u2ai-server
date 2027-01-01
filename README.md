@@ -608,6 +608,7 @@ of a message without a data URL are not touched.
 | `collect_context` | read | low | The card of the workspace, the `AGENTS.md` files, the files of `@path`. |
 | `suggest` | read | low | The paths and the commands that fit the context. |
 | `screenshot` | read | low | A screenshot of the page of the working directory, taken in a real browser. |
+| `record_page` | read | low | Record a page as a WebM (or GIF) in the Ego browser over the CDP screencast; with `review: true` the frames are watched by `openai/gpt-6.3-astra` or a Gemini model (`model: "gemini"` or `google/gemini-4-hydrogen`). |
 | `review_media` | read | low | Watch a video, animation or picture with the exceptional vision model `openai/gpt-6.3-astra` (the latest Gemini models also take video and are the fallback): the frames are extracted in memory by WebCodecs (MP4/WebM/MKV, GIF, WebP, APNG, animated JPEG XL) and the answer is a report of problems and tasks. |
 | `ai_image` | write | medium | Make or change a picture with the `ai-image` CLI of the house. |
 
@@ -649,11 +650,21 @@ requests (404, 500). A failed request names the file that is missing, an excepti
 that broke. The `url` argument points the browser at a live address — the dev server of the
 project (`http://localhost:5173/`) shows the styles as they are now.
 
+The tool `record_page` records a page as a movie for what one picture cannot show: the
+animation, the transition, the hover or the jump of the layout. The Ego browser opens an
+isolated task space through `ego-browser nodejs`, the CDP screencast captures the frames of
+the page, and WebCodecs packs them into a WebM file under `.ai/shots/` (or an animated GIF
+when the path asks for `.gif`). With `review: true` the recorded frames go to the same vision
+review as `review_media`: `openai/gpt-6.3-astra` by default, or the Gemini family when
+`model` is `gemini` or a Gemini model name; `question` says what to look for. The command of
+the Ego runtime is `browser.egoBrowser` when it is not on `PATH`.
+
 ```json
 {
   "browser": {
     "engine": "auto",
     "executable": null,
+    "egoBrowser": null,
     "timeoutMs": 45000,
     "viewport": { "width": 1440, "height": 900 }
   }

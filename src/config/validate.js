@@ -360,6 +360,9 @@ export function validateConfig(config) {
   if (c.browser.executable !== null && (typeof c.browser.executable !== 'string' || !c.browser.executable.trim())) {
     fail('browser.executable: непустая строка или null');
   }
+  if (c.browser.egoBrowser !== null && (typeof c.browser.egoBrowser !== 'string' || !c.browser.egoBrowser.trim())) {
+    fail('browser.egoBrowser: непустая строка или null');
+  }
   if (!Number.isSafeInteger(c.browser.timeoutMs) || c.browser.timeoutMs < 1000) fail('browser.timeoutMs: целое от 1000');
   if (!isRecord(c.browser.viewport)) fail('browser.viewport должен быть объектом');
   for (const key of ['width', 'height']) {
