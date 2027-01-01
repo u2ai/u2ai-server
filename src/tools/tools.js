@@ -502,7 +502,7 @@ export const TOOL_SPECS = Object.freeze({
         category: 'write',
         group: 'code_mode',
         risk: 'medium',
-        description: 'Write a program (JavaScript, CoffeeScript 2 or MoonBit) and run it in a sandbox, instead of calling the tools one by '
+        description: 'Write a program (JavaScript, CoffeeScript 2, Civet, MoonBit, or a JSOX data document) and run it in a sandbox, instead of calling the tools one by '
             + 'one. The program runs in its own worker with its own realm: it has no process, no require and '
             + 'no network, and it cannot touch the disk by itself — but it may call your tools, and every '
             + 'call travels back to the server, which runs it with your rights, your rules and your '
@@ -517,7 +517,7 @@ export const TOOL_SPECS = Object.freeze({
         parameters: schema({
             code: str('The program. The body of an async function: it may await, and it may return the '
                 + 'answer of the step. The tools are called as `await tools.name({ ... })`.'),
-            language: { type: 'string', enum: ['js', 'coffee', 'moonbit'], description: 'The language of the program: js (the default), coffee (CoffeeScript 2) or moonbit.' },
+            language: { type: 'string', enum: ['js', 'coffee', 'civet', 'moonbit', 'jsox'], description: 'The language of the program: js (the default), coffee (CoffeeScript 2), civet (Civet), moonbit (MoonBit) or jsox (a JSOX data document).' },
             purpose: str('One sentence: what the program has to do. It is written into the report of the run.'),
             timeoutMs: nullableInt('How long the program may run, in milliseconds. Null = 60000.'),
         }, ['language', 'purpose', 'timeoutMs']),

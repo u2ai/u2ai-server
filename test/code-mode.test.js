@@ -71,6 +71,35 @@ test('a CoffeeScript program of the model runs through the tool', async () => {
     }
 });
 
+test('a Civet program of the model runs through the tool', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-code-mode-'));
+    try {
+        await writeFile(path.join(root, 'note.txt'), 'the civet note', 'utf8');
+        const out = await executeTool('code_mode', {
+            language: 'civet',
+            code: `
+                note := await tools.read_file({ path: 'note.txt' })
+                { note, count: 2 + 3 }
+            `,
+        }, { root, config: { tools: {} } });
+        assert.match(out.text, /The program ran/);
+        assert.match(out.text, /the civet note/);
+        assert.match(out.text, /"count": 5/);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test('a JSOX document of the model is parsed by the tool', async () => {
+    const out = await executeTool('code_mode', {
+        language: 'jsox',
+        code: "{ answer: 42, tags: ['a', 'b',], }",
+    }, { root: os.tmpdir(), config: { tools: {} } });
+    assert.match(out.text, /The program ran/);
+    assert.match(out.text, /"answer": 42/);
+    assert.match(out.text, /"tags"/);
+});
+
 test('the access of the run is a facility of the server too', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-access-'));
     try {
