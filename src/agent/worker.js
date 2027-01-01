@@ -60,6 +60,22 @@ function textOf(value) {
 }
 
 /**
+ * The chain of backends inherited by the worker: the primary and the aggregators after it.
+ * @param {object} model the model block of the spec
+ * @returns {Array<{ baseURL: string, apiKey: string }>}
+ * @ai.hint pure
+ */
+function modelBackendsOf(model = {}) {
+    const out = [];
+    for (const entry of Array.isArray(model.backends) ? model.backends : []) {
+        const baseURL = textOf(entry?.baseURL).trim();
+        if (!baseURL || out.some((item) => item.baseURL === baseURL)) continue;
+        out.push({ baseURL, apiKey: textOf(entry?.apiKey).trim() });
+    }
+    return out;
+}
+
+/**
  * Normalize the spec of the work.
  *
  * Every field has a default, and the wrong type never throws: a spec that names nothing
@@ -91,6 +107,7 @@ export function normalizeServerSpec(raw = {}) {
             model: textOf(model.model).trim(),
             baseURL: textOf(model.baseURL).trim(),
             apiKey: textOf(model.apiKey).trim(),
+            backends: modelBackendsOf(model),
             effort: textOf(model.effort).trim() || null,
         },
         budget: {
@@ -153,6 +170,9 @@ async function makeClient(spec) {
                 model: spec.model.model,
                 baseURL: spec.model.baseURL,
                 apiKey: spec.model.apiKey,
+                backends: Array.isArray(spec.model.backends) && spec.model.backends.length
+                    ? spec.model.backends
+                    : undefined,
                 reasoning: { effort: spec.model.effort },
             },
             env: process.env,
