@@ -90,6 +90,7 @@ export const WEB_SETUP_RULES = [
     '- `src/styles.scss` — the entry stylesheet of the project (`.css`/`.less`/`.sass` when the stack says so).',
     '- `src/scss/_tokens.scss`, `_base.scss`, `_rail.scss` … — the partials of the styles (names start with `_`; imported without the underscore).',
     '- `assets/icons/` — SVG icons; `assets/images/` — pictures and cut-outs of the reference; `assets/fonts/` — local fonts.',
+    '- **The assets of the reference are made from the reference.** `assets/images/` and `assets/icons/` are derived from the reference picture of this task with `ai_image`/`ai_measure`: crop the box, remove the background (`background <crop> --subject "<object>" --trim --out <file.png>` or `trim` afterwards), vectorize a shape (`vectorize <crop> --out <file.svg>`), and check every result with `view_image` including the transparent margins. Never copy an asset from another project or from the shared asset library (`~/.ai-assets`, `asset_search`/`asset_use`) to stand in for an element of the reference, and never use an untrimmed copy. The library is only for generic reusable icons and illustrations, and only after checking the source and the look of the asset.',
     '- `node_modules/` — installed dependencies. It is created by the package manager, never by hand.',
     '',
     '### The environment is set up deterministically',
@@ -333,6 +334,7 @@ export const WEB_BRIEF = [
     '- Order: markup → styles → scripts unless the task says otherwise. Write markup with semantic HTML, `alt`/labels/ARIA where needed, and the class hooks the styles will dress.',
     '- Styles: tokens once in one file, cascade layers, native nesting, logical properties, container queries, `rem`/`px`/`clamp()`/`dvh`, one document scrollbar, `prefers-reduced-motion` branch, `:focus-visible` ring on every control. No raw magic values when a token exists.',
     '- Wiring: a bundler project imports the entry stylesheet from the entry script (`import \'./styles.scss\';`) and has NO `<link rel="stylesheet">` to SCSS (a link breaks the styles silently); a plain project links the compiled CSS and does not import SCSS. Every `@use` target and every asset the page references must exist on disk.',
+    '- Reference pictures: an element of the reference (hero artwork, badge, logo, cut-out, vector) is derived from THAT reference with `ai_image`/`ai_measure` — crop the box, `background <crop> --subject "<object>" --trim` or `trim`, `vectorize` for a shape — and checked with `view_image`. Never substitute an old asset of the shared library for a reference-derived element, and never use an untrimmed copy.',
     '- Scripts: the entry imports the stylesheet and the modules; one responsibility per module; the script toggles exactly the state attributes/classes the markup writes and the styles dress; Escape/outside-click/focus handling for disclosures; no duplicate listeners; no console errors.',
     '- No placeholders, no `TODO`, no empty handlers. Finish every file you name.',
     '- Verify: compile the styles and the build, run the consistency check, fix its errors, and look at the page in the browser before reporting done.',
@@ -397,7 +399,10 @@ export function webWorkNote({ tools = [], card = null, task = '' } = {}) {
         hints.push('- Look at the finished page with `screenshot` (and `view_image` if the task has a reference picture): a layout that compiles can still be broken.');
     }
     if (has('ai_image')) {
-        hints.push('- Pictures and icons of the page go through `ai_image`: read the flags first (`ai_image` with command `help` and args `["background"]`, `["generate"]`, `["vectorize"]` …), name the output with `--out`, and look at the result with `view_image`. A cut-out with a transparent background is `background <file> --subject "<object>" --out <file.png>`; a vector trace is `vectorize <file> --out <file.svg>`.');
+        hints.push('- Pictures and icons of the page go through `ai_image`: read the flags first (`ai_image` with command `help` and args `["background"]`, `["crop"]`, `["trim"]`, `["vectorize"]` …), name the output with `--out`, and look at the result with `view_image`. For an element of the reference picture: crop the box from the reference, `background <crop> --subject "<object>" --trim --out <file.png>` (or `trim` afterwards), `vectorize <crop> --out <file.svg>` for a shape, then `view_image` and check the transparent margins. Never use an old asset of the shared library instead of a reference-derived element.');
+    }
+    if (has('asset_search') || has('asset_use')) {
+        hints.push('- The shared asset library (`~/.ai-assets`) is shared across projects: use `asset_search`/`asset_use` only for generic reusable icons or illustrations, check the source and look at the asset before using it, copy it into the project, and never use it instead of artwork cut from the reference of this task.');
     }
     const lines = ['# Web project', 'This task works on a web front end; the following rules are binding.', '', WEB_BRIEF];
     if (hints.length) lines.push('', '### Tools of the web work', ...hints);

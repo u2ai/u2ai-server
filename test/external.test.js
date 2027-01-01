@@ -131,6 +131,32 @@ test('the tool of the pictures tells the model to read the help first', () => {
     assert.match(text, /command "help"/);
     assert.match(text, /--out/);
     assert.match(text, /background/);
+    // The reference-derived asset is made from the reference and trimmed, not taken from the library.
+    assert.match(text, /--trim/);
+    assert.match(text, /reference/);
+    assert.match(text, /Never substitute an old asset of the shared library/);
+    // The shared library names its provenance and its limit.
+    assert.match(TOOL_SPECS.asset_search.description, /shared by every project/);
+    assert.match(TOOL_SPECS.asset_search.description, /source and the date/);
+    assert.match(TOOL_SPECS.asset_use.description, /never link a library path/);
+});
+
+test('a cut-out of the pictures is trimmed or the model is told', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-ext-'));
+    const script = path.join(root, 'fake.js');
+    await writeFile(script, 'console.log(JSON.stringify({ type: "result", status: "ok", files: ["cut.png"] }));', 'utf8');
+    const previous = process.env.AI_IMAGE_BIN;
+    process.env.AI_IMAGE_BIN = script;
+    try {
+        const out = await executeTool('ai_image', { command: 'background', args: ['source.png', '--subject', 'piece', '--out', 'cut.png'] }, { root });
+        assert.match(out.text, /cut\.png/);
+        assert.match(out.text, /trim/i);
+        const trimmed = await executeTool('ai_image', { command: 'background', args: ['source.png', '--trim', '--out', 'cut.png'] }, { root });
+        assert.doesNotMatch(trimmed.text, /not trimmed yet/);
+    } finally {
+        if (previous === undefined) delete process.env.AI_IMAGE_BIN;
+        else process.env.AI_IMAGE_BIN = previous;
+    }
 });
 
 test('a CLI that fails is an answer, not a crash of the run', async () => {

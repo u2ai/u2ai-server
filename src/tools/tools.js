@@ -706,7 +706,14 @@ export const TOOL_SPECS = Object.freeze({
             + 'show, use `--mode path|url|base64|bytes`, tag, rm, restore, purge, tags, path), config '
             + '(init, show, path). Use it when the task asks for a picture, an icon, an illustration, a '
             + 'cut-out with transparency, a vector trace or a visual change to one; after making a picture, '
-            + 'look at it with `view_image`.',
+            + 'look at it with `view_image`. **Reference pictures:** when the task supplies a reference '
+            + 'and asks for elements of it (hero artwork, a product, a badge, a logo, a cut-out, a vector), '
+            + 'derive them from THAT reference in this project: `crop <reference> --x ... --y ... --width ... '
+            + '--height ... --out <crop.png>`, `background <crop.png> --subject "<object>" --trim --out '
+            + '<file.png>` (or `trim` afterwards), `vectorize <crop.png> --out <file.svg>` for shapes, then '
+            + '`view_image` the result and check the transparent margins. Never substitute an old asset of '
+            + 'the shared library (`~/.ai-assets`, `assets use`) for an element cut from the reference, and '
+            + 'never use an untrimmed copy.',
         parameters: schema({
             command: str('The command of `ai-image`: help | generate | edit | vectorize | svg | decorate | '
                 + 'background | alpha | crop | trim | pad | fit | resize | enhance | split | compare | filter '
@@ -797,9 +804,10 @@ export const TOOL_SPECS = Object.freeze({
         group: 'images',
         risk: 'low',
         description: 'Find an asset in the shared library of the house: the pictures, the vectors, the icons and the '
-            + 'fonts that are already there. Ask before drawing or generating a picture: the same asset may '
-            + 'already exist. The answer is a list of the assets with their tags, their frame and the path of the '
-            + 'file of each.',
+            + 'fonts that are already there. The library is shared by every project and may hold assets made for '
+            + 'other tasks: use it only for generic reusable icons and illustrations — never as a substitute for '
+            + 'artwork cut from the reference picture of this task (derive that with `ai_image`/`ai_measure`). '
+            + 'The answer names the tags, the frame, the source and the date of every asset.',
         parameters: schema({
             query: str('The words of the search: the subject of the picture, or a tag.'),
             kind: nullableStr('The kind of the asset: image | svg | video | model3d | font | icon | audio. Null = every kind.'),
@@ -825,9 +833,11 @@ export const TOOL_SPECS = Object.freeze({
         category: 'read',
         group: 'images',
         risk: 'low',
-        description: 'Take an asset out of the library of the house: the bytes of it, as a path, as a data URL, as '
-            + 'base64 or as the bytes themselves. Say how the bytes are needed: "path" for a file that the page '
-            + 'links to, "url" for a data URL that goes into the code, "base64" for the bytes as they are written.',
+        description: 'Take an asset out of the shared library of the house: the bytes of it, as a path, as a data '
+            + 'URL, as base64 or as the bytes themselves. The path is a file inside the library, not the project: '
+            + 'copy it into the project and look at it before linking it, and never link a library path from the '
+            + 'page. Do not use a library asset for an element that must be cut from the reference picture of '
+            + 'this task — use `ai_image` on the reference and trim the result.',
         parameters: schema({
             name: str('The name of the asset in the library.'),
             mode: nullableStr('How the bytes are given: path | url | base64 | bytes. Default path.'),
@@ -1116,7 +1126,8 @@ function cliFamilyDoc(topic = 'all') {
         '  ai_cli cli="ai-image" args=["crop", "landing.png", "--smart", "--aspect", "16:9", "--out", "assets/hero.png"]',
         '  ai_cli cli="ai-measure" args=["palette", "landing.png"]',
         '  ai_cli cli="ai-measure" args=["crop", "landing.png", "--smart", "--aspect", "1:1", "--focus", "77,111,220,220", "--output", "assets/badge.png"]',
-        '  ai_cli cli="ai-image" args=["background", "crop.png", "--subject", "chess knight", "--out", "assets/knight.png"]',
+        '  ai_cli cli="ai-image" args=["background", "crop.png", "--subject", "chess knight", "--trim", "--out", "assets/knight.png"]',
+        '  ai_cli cli="ai-image" args=["vectorize", "assets/badge.png", "--out", "assets/icons/badge.svg"]',
     ].join('\n');
     const key = String(topic ?? 'all').trim().toLowerCase();
     return key === 'commands' || key === 'flags' || key === 'family' ? text : text;
@@ -1927,9 +1938,18 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 throw new Error(`ai-image ${command} exited with code ${out.code}: ${out.stderr.trim() || out.stdout.trim()}`);
             }
             const files = picturesOf(out.stdout);
+            // A cut-out that was not asked to trim keeps its transparent margins: the
+            // model has to know that the tight asset needs one more call.
+            const trimNote = (command === 'background' || command === 'alpha')
+                && !help
+                && !args.includes('--trim')
+                && files.length
+                ? '\nNote: the transparent margins are not trimmed yet. If the asset has to be tight, call `ai_image` with command `trim` and args `["<file>", "--transparent-only", "--out", "<file>"]` (or add `--trim` to background), then look at the result with `view_image`.'
+                : '';
             const answer = [
                 (out.stdout.trim() || out.stderr.trim() || 'ai-image finished.'),
                 files.length ? `\nThe pictures of this run:\n${files.map((file) => `- ${file}`).join('\n')}` : '',
+                trimNote,
             ].filter(Boolean).join('\n');
             return {
                 text: answer,
@@ -2028,9 +2048,13 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                     data: found,
                 };
             }
-            const lines = found.assets.map((asset) => `${asset.name} (${asset.kind}, ${asset.width ?? '?'}×${asset.height ?? '?'}) — ${asset.path}${asset.tags?.length ? ` — tags: ${asset.tags.join(', ')}` : ''}`);
+            const lines = found.assets.map((asset) => `${asset.name} (${asset.kind}, ${asset.width ?? '?'}×${asset.height ?? '?'}) — ${asset.path}${asset.tags?.length ? ` — tags: ${asset.tags.join(', ')}` : ''}${asset.source ? ` — source: ${asset.source}` : ''}${asset.createdAt ? ` — added: ${asset.createdAt}` : ''}`);
             return {
-                text: [`The assets for "${found.query}" (${found.count}):`, ...lines].join('\n'),
+                text: [
+                    `The assets for "${found.query}" (${found.count}):`,
+                    ...lines,
+                    'The library is shared across projects: check the source and look at an asset before using it, and never use it instead of a picture cut from the reference of this task.',
+                ].join('\n'),
                 data: found,
             };
         },

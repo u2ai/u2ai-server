@@ -158,6 +158,10 @@ test('the web standard names the rules the web run failed on', () => {
     assert.match(WEB_RULES.styles, /--real-page-width/);
     assert.match(WEB_RULES.code, /hidden/);
     assert.match(WEB_RULES.consistency, /web_check/);
+    // The assets of the reference are made from the reference, not copied from the library.
+    assert.match(WEB_RULES.setup, /Never copy an asset from another project/);
+    assert.match(WEB_RULES.setup, /background <crop> --subject/);
+    assert.match(WEB_BRIEF, /Never substitute an old asset of the shared library/);
 });
 
 test('web work is recognized by the card and by the task', () => {
@@ -182,6 +186,15 @@ test('the web note in the instructions names only the tools that exist', () => {
     assert.match(without, /Web project/);
     assert.doesNotMatch(without, /web_check/);
     assert.equal(webWorkNote({ tools: ['web_rules'], card: { kind: 'node' }, task: 'fix the parser' }), '');
+    // The note about the pictures names the reference work and the shared library.
+    const pictures = webWorkNote({
+        tools: ['ai_image', 'asset_search', 'asset_use'],
+        card: { kind: 'node-frontend' },
+        task: 'make the landing',
+    });
+    assert.match(pictures, /--trim/);
+    assert.match(pictures, /reference picture/);
+    assert.match(pictures, /shared asset library/);
 });
 
 test('the classes and the ids are read from HTML, SCSS nesting and scripts', () => {
