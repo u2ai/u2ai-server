@@ -21,7 +21,7 @@
  * @changed 2026-12-10 The memory of the project came to the server.
  */
 
-import JSON5 from 'json5';
+import { parseJson5 } from '@u2ai/shared/formats';
 import { runProgram } from './terminal.js';
 
 /** The name of the program of the memory. */
@@ -65,7 +65,7 @@ export function memoryArgs(value) {
     try {
         // JSON5: the arguments of a call are written by the model, and "almost JSON" is
         // parsed the same way.
-        const parsed = JSON5.parse(text);
+        const parsed = parseJson5(text);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) { return parsed; }
     } catch { /* not JSON: the words of the request */ }
     return { query: text };
