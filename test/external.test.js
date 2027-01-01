@@ -135,6 +135,10 @@ test('the tool of the pictures tells the model to read the help first', () => {
     assert.match(text, /--trim/);
     assert.match(text, /reference/);
     assert.match(text, /Never substitute an old asset of the shared library/);
+    // The edit route for a crop with overlapping objects and lettering is named.
+    assert.match(text, /--background transparent/);
+    assert.match(text, /chess piece from left-top corner/);
+    assert.match(text, /do not loop on them/);
     // The shared library names its provenance and its limit.
     assert.match(TOOL_SPECS.asset_search.description, /shared by every project/);
     assert.match(TOOL_SPECS.asset_search.description, /source and the date/);

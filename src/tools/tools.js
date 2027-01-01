@@ -713,7 +713,17 @@ export const TOOL_SPECS = Object.freeze({
             + '<file.png>` (or `trim` afterwards), `vectorize <crop.png> --out <file.svg>` for shapes, then '
             + '`view_image` the result and check the transparent margins. Never substitute an old asset of '
             + 'the shared library (`~/.ai-assets`, `assets use`) for an element cut from the reference, and '
-            + 'never use an untrimmed copy.',
+            + 'never use an untrimmed copy. **A crop with overlapping objects or lettering** (a piece over '
+            + 'text, a board fragment in a corner): write the edit prompt that names exactly what has to '
+            + 'go and where it is, with a model that carries native alpha — for example `ai-image edit '
+            + '<crop.png> "remove background from image and chess piece from left-top corner" --background '
+            + 'transparent --image-model google/gemini-nano-banana-3 --out <file.png>` or `ai-image edit '
+            + '<crop.png> "remove background from image and remaining/partials (of) letters, remove '
+            + 'chessboard from right-bottom corner" --background transparent --image-model '
+            + 'bytedance-seed/seedream-5-5 --out <file.png>`. The local `alpha --alpha-mode contour|flat|key` '
+            + 'modes work only on a flat uniform background and leave plates or halos on a photo: do not '
+            + 'loop on them; after one failed cut-out switch to `edit` with an explicit prompt and the '
+            + 'other model. Never repeat the same image command with the same arguments after it failed.',
         parameters: schema({
             command: str('The command of `ai-image`: help | generate | edit | vectorize | svg | decorate | '
                 + 'background | alpha | crop | trim | pad | fit | resize | enhance | split | compare | filter '
@@ -1127,6 +1137,8 @@ function cliFamilyDoc(topic = 'all') {
         '  ai_cli cli="ai-measure" args=["palette", "landing.png"]',
         '  ai_cli cli="ai-measure" args=["crop", "landing.png", "--smart", "--aspect", "1:1", "--focus", "77,111,220,220", "--output", "assets/badge.png"]',
         '  ai_cli cli="ai-image" args=["background", "crop.png", "--subject", "chess knight", "--trim", "--out", "assets/knight.png"]',
+        '  ai_cli cli="ai-image" args=["edit", "crop.png", "remove background from image and chess piece from left-top corner", "--background", "transparent", "--image-model", "google/gemini-nano-banana-3", "--out", "assets/board.png"]',
+        '  ai_cli cli="ai-image" args=["edit", "crop.png", "remove background from image and remaining/partials (of) letters, remove chessboard from right-bottom corner", "--background", "transparent", "--image-model", "bytedance-seed/seedream-5-5", "--out", "assets/piece.png"]',
         '  ai_cli cli="ai-image" args=["vectorize", "assets/badge.png", "--out", "assets/icons/badge.svg"]',
     ].join('\n');
     const key = String(topic ?? 'all').trim().toLowerCase();
