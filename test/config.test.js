@@ -15,7 +15,7 @@ import { loadConfig, ensureConfigFile, redactConfig } from '../src/config/index.
 import { defaults, defaultConfigText } from '../src/config/defaults.js';
 import { fromEnv } from '../src/config/env.js';
 import { deepMerge } from '@u2ai/shared/config-merge';
-import { expandPlaceholders, readConfigFile } from '../src/config/parser.js';
+import { expandPlaceholders, readConfigFile, writeConfigFile, readMcpFile, writeMcpFile } from '../src/config/parser.js';
 import { defaultHome, homeConfigFile, homeMcpFile, serveFile } from '../src/config/paths.js';
 import { validateConfig } from '../src/config/validate.js';
 
@@ -71,6 +71,15 @@ test('the environment names the endpoint and the key of the completion', () => {
     assert.equal(list.completionBackends[0].env, 'GHOST_KEY');
 });
 
+test('the environment backend lists accept JSON5 and keep lossless numbers', () => {
+    const out = fromEnv({
+        AI_SERVE_BACKENDS: "[{ baseURL: 'https://json5.test/v1', env: 'JSON5_KEY', timeoutMs: 9007199254740993, },]",
+    });
+    assert.equal(out.backends[0].baseURL, 'https://json5.test/v1');
+    assert.equal(out.backends[0].env, 'JSON5_KEY');
+    assert.equal(out.backends[0].timeoutMs, 9007199254740993n);
+});
+
 test('the environment keeps the OPENAI names as a fallback', () => {
   const out = fromEnv({ OPENAI_BASE_URL: 'https://example.test/v1', OPENAI_MODEL: 'other/model' });
   assert.equal(out.baseURL, 'https://example.test/v1');
@@ -106,6 +115,47 @@ test('a broken config file is rejected', async () => {
   const file = path.join(home, 'bad.json');
   await writeFile(file, '{', 'utf8');
   await assert.rejects(() => readConfigFile(file), /некорректный JSON/);
+});
+
+test('a config file is read as lossless JSON5 and written back without losing numbers', async () => {
+  const home = await tempHome();
+  await writeFile(homeConfigFile(home), `{
+    // comments, unquoted keys and trailing commas are JSON5
+    model: 'home/json5',
+    reasoning: { effort: 'high', },
+  }`, 'utf8');
+  const loaded = await loadConfig({ env: { AI_SERVE_HOME: home } });
+  assert.equal(loaded.model, 'home/json5');
+  assert.equal(loaded.reasoning.effort, 'high');
+
+  const file = path.join(home, 'numbers.json');
+  await writeFile(file, `{
+    limits: {
+      big: 9007199254740993,
+      precise: 0.1234567890123456789,
+    },
+  }`, 'utf8');
+  const parsed = await readConfigFile(file);
+  assert.equal(parsed.limits.big, 9007199254740993n);
+  assert.equal(parsed.limits.precise.toString(), '0.1234567890123456789');
+  await writeConfigFile(file, parsed);
+  const back = await readConfigFile(file);
+  assert.equal(back.limits.big, 9007199254740993n);
+  assert.equal(back.limits.precise.toString(), '0.1234567890123456789');
+
+  const mcpFile = path.join(home, 'mcp5.json');
+  await writeFile(mcpFile, `{
+    // JSON5 MCP servers
+    servers: [
+      { name: 'probe', command: 'node', timeoutMs: 9007199254740993, },
+    ],
+  }`, 'utf8');
+  const servers = await readMcpFile(mcpFile);
+  assert.equal(servers[0].name, 'probe');
+  assert.equal(servers[0].timeoutMs, 9007199254740993n);
+  await writeMcpFile(mcpFile, servers);
+  const serversBack = await readMcpFile(mcpFile);
+  assert.equal(serversBack[0].timeoutMs, 9007199254740993n);
 });
 
 test('the validator speaks Russian', () => {

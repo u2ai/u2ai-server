@@ -1,10 +1,12 @@
 /**
  * Config file parsing, placeholder expansion and writing.
  *
- * Files are strict JSON (BOM tolerated) whose top-level keys must exist in
- * the defaults. Strings may embed {{env:NAME}} and {{file:path}}
- * placeholders, expanded after the merge so that a value can come from any
- * source.
+ * Files are JSON5 (BOM tolerated) read through the house lossless parser: comments,
+ * unquoted keys, single quotes, trailing commas and loose numbers are accepted, and
+ * BigInt / LosslessNumber values keep their exact spelling. Top-level keys must exist
+ * in the defaults. Strings may embed {{env:NAME}} and {{file:path}} placeholders,
+ * expanded after the merge so that a value can come from any source. Files are written
+ * as strict pretty JSON, still preserving lossless numbers.
  *
  * @ai.hint keep
  */
@@ -13,6 +15,7 @@ import path from 'node:path';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { defaults } from './defaults.js';
 import { isRecord, deepMerge } from '@u2ai/shared/config-merge';
+import { parseJson5, stringifyJson } from '@u2ai/shared/formats';
 import { KiB } from './constants.js';
 
 const MAX_PLACEHOLDER_DEPTH = 8;
@@ -38,7 +41,7 @@ export async function readConfigFile(file, { optional = false, maxBytes = 256 * 
   if (Buffer.byteLength(raw) > maxBytes) throw new Error(`Конфигурация ${file} больше ${Math.floor(maxBytes / KiB)} KiB.`);
   let parsed;
   try {
-    parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    parsed = parseJson5(raw.replace(/^\uFEFF/, ''));
   } catch (error) {
     throw new Error(`Конфигурация ${file}: некорректный JSON (${error.message}).`);
   }
@@ -57,7 +60,7 @@ export async function readConfigFile(file, { optional = false, maxBytes = 256 * 
  */
 export async function writeConfigFile(file, data) {
   await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  await writeFile(file, `${stringifyJson(data, { space: 2 })}\n`, 'utf8');
 }
 
 /**
@@ -143,7 +146,7 @@ export async function readMcpFile(file, { optional = true, maxBytes = 256 * KiB 
   if (Buffer.byteLength(raw) > maxBytes) throw new Error(`Список MCP-серверов ${file} больше ${Math.floor(maxBytes / KiB)} KiB.`);
   let parsed;
   try {
-    parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    parsed = parseJson5(raw.replace(/^\uFEFF/, ''));
   } catch (error) {
     throw new Error(`Список MCP-серверов ${file}: некорректный JSON (${error.message}).`);
   }
@@ -160,7 +163,7 @@ export async function readMcpFile(file, { optional = true, maxBytes = 256 * KiB 
  */
 export async function writeMcpFile(file, servers) {
   await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, `${JSON.stringify({ servers }, null, 2)}\n`, 'utf8');
+  await writeFile(file, `${stringifyJson({ servers }, { space: 2 })}\n`, 'utf8');
 }
 
 /**

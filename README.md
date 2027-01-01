@@ -221,6 +221,10 @@ access layer are atomic too.
 
 ## The configuration
 
+The configuration files (`config.json` and `mcp.json`) are read as JSON5 through
+`lossless-json5`: comments, unquoted keys, trailing commas and lossless numbers are
+accepted, and files are written back as strict pretty JSON.
+
 The order of the sources: the defaults, then `~/.ai-serve/config.json`, then the file of
 `--config`, then the environment, then the flags of the CLI.
 
