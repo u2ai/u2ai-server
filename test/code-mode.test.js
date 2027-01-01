@@ -53,6 +53,24 @@ test('a program of the model calls the tools of the server and writes the files'
     }
 });
 
+test('a CoffeeScript program of the model runs through the tool', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-code-mode-'));
+    try {
+        await writeFile(path.join(root, 'note.txt'), 'the coffee note', 'utf8');
+        const out = await executeTool('code_mode', {
+            language: 'coffee',
+            code: `
+                note = await tools.read_file path: 'note.txt'
+                { note }
+            `,
+        }, { root, config: { tools: {} } });
+        assert.match(out.text, /The program ran/);
+        assert.match(out.text, /the coffee note/);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
 test('the access of the run is a facility of the server too', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'ai-serve-access-'));
     try {

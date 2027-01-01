@@ -76,6 +76,7 @@ import { repairProgram } from '@u2ai/shared/code-repair';
 import { accessFacilities, accessFacilityDescriptions } from '@u2ai/shared/facility';
 import { CLIENT_TOOL_SEPARATOR } from '../shared/protocol.js';
 import { TEXT_ENCODINGS } from '@u2ai/shared/text-codec';
+import { encodeForModel } from '@u2ai/shared/model-format';
 import {
     decodeTextTool,
     readBase64Tool,
@@ -501,7 +502,7 @@ export const TOOL_SPECS = Object.freeze({
         category: 'write',
         group: 'code_mode',
         risk: 'medium',
-        description: 'Write a JavaScript program and run it in a sandbox, instead of calling the tools one by '
+        description: 'Write a program (JavaScript, CoffeeScript 2 or MoonBit) and run it in a sandbox, instead of calling the tools one by '
             + 'one. The program runs in its own worker with its own realm: it has no process, no require and '
             + 'no network, and it cannot touch the disk by itself — but it may call your tools, and every '
             + 'call travels back to the server, which runs it with your rights, your rules and your '
@@ -516,9 +517,10 @@ export const TOOL_SPECS = Object.freeze({
         parameters: schema({
             code: str('The program. The body of an async function: it may await, and it may return the '
                 + 'answer of the step. The tools are called as `await tools.name({ ... })`.'),
+            language: { type: 'string', enum: ['js', 'coffee', 'moonbit'], description: 'The language of the program: js (the default), coffee (CoffeeScript 2) or moonbit.' },
             purpose: str('One sentence: what the program has to do. It is written into the report of the run.'),
             timeoutMs: nullableInt('How long the program may run, in milliseconds. Null = 60000.'),
-        }, ['purpose', 'timeoutMs']),
+        }, ['language', 'purpose', 'timeoutMs']),
     },
     subagent: {
         category: 'read',
@@ -2052,7 +2054,7 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 mode: params.mode ?? 'path',
             });
             return {
-                text: JSON.stringify(used),
+                text: encodeForModel(used).text,
                 data: used,
             };
         },
@@ -2120,7 +2122,7 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                         if (result?.ok === false) {
                             throw new Error(result.error || 'The tool of the MCP server failed.');
                         }
-                        return typeof result?.text === 'string' ? result.text : JSON.stringify(result ?? null);
+                        return typeof result?.text === 'string' ? result.text : encodeForModel(result ?? null).text;
                     }
                     // The tools of the clients of the bus: the editor holds them, and
                     // the server calls them back. The program of the model knows them
@@ -2138,11 +2140,11 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                             }
                             return typeof answer.output === 'string'
                                 ? answer.output
-                                : JSON.stringify(answer);
+                                : encodeForModel(answer);
                         }
                     }
                     const out = await executeTool(toolName, toolArgs, { root, config, signal });
-                    return typeof out?.text === 'string' ? out.text : JSON.stringify(out ?? null);
+                    return typeof out?.text === 'string' ? out.text : encodeForModel(out ?? null).text;
                 },
                 // The catalogue of the program: the tools of the house, the tools of the
                 // clients and the tools of the external servers of MCP, so the program may
@@ -2171,11 +2173,12 @@ export async function executeTool(name, args = {}, { root, config = null, signal
                 // **Закон трёх попыток.** Провал программы чинит модель: дом спрашивает
                 // её узким запросом и запускает починенную программу снова.
                 repair: client?.responses?.create
-                    ? async ({ code, reason, output, error, attempt }) => await repairProgram({
+                    ? async ({ code, language, reason, output, error, attempt }) => await repairProgram({
                         client,
                         model: null,
                         effort: null,
                         code,
+                        language,
                         reason,
                         output,
                         error,
@@ -2428,5 +2431,5 @@ export async function executeTool(name, args = {}, { root, config = null, signal
             : result;
         return { text: result.text, data: inner };
     }
-    return { text: JSON.stringify(result ?? null), data: result };
+    return { text: encodeForModel(result ?? null).text, data: result };
 }
