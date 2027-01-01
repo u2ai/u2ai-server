@@ -25,6 +25,10 @@ test('the tool of Code Mode is in the catalogue of the server', () => {
     // The switch of the config decides whether the run may use it.
     assert.equal(toolAllowed('code_mode', { tools: {} }), true);
     assert.equal(toolAllowed('code_mode', { tools: { code_mode: false } }), false);
+    const languages = TOOL_SPECS.code_mode.parameters.properties.language.enum;
+    assert.ok(languages.includes('typescript'));
+    assert.ok(languages.includes('assemblyscript'));
+    assert.ok(languages.includes('blood'));
 });
 
 test('a program of the model calls the tools of the server and writes the files', async () => {
@@ -98,6 +102,28 @@ test('a JSOX document of the model is parsed by the tool', async () => {
     assert.match(out.text, /The program ran/);
     assert.match(out.text, /"answer": 42/);
     assert.match(out.text, /"tags"/);
+});
+
+test('an AssemblyScript program of the model runs through the tool', async () => {
+    const out = await executeTool('code_mode', {
+        language: 'assemblyscript',
+        code: 'export function main(): i64 { return 40 + 2; }',
+    }, { root: os.tmpdir(), config: { tools: {} } });
+    assert.match(out.text, /The program ran/);
+    assert.match(out.text, /42/);
+});
+
+test('a TypeScript program of the model runs through the tool', async () => {
+    const out = await executeTool('code_mode', {
+        language: 'typescript',
+        code: `
+            enum Step { Base = 40 }
+            const answer: number = Step.Base + 2;
+            return answer;
+        `,
+    }, { root: os.tmpdir(), config: { tools: {} } });
+    assert.match(out.text, /The program ran/);
+    assert.match(out.text, /42/);
 });
 
 test('the access of the run is a facility of the server too', async () => {

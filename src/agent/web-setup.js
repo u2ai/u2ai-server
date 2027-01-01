@@ -37,7 +37,7 @@ export const SCAFFOLD_VERSIONS = Object.freeze({
     vite: '^7.0.0',
     sass: '^1.80.0',
     less: '^4.2.0',
-    typescript: '^5.6.0',
+    typescript: '^7.1.2',
     react: '^19.0.0',
     'react-dom': '^19.0.0',
     vue: '^3.5.0',

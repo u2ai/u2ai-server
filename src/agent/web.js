@@ -97,7 +97,7 @@ export const WEB_SETUP_RULES = [
     '- Use `web_setup` to write the missing files of the skeleton, add the style compiler to the manifest and check readiness. It never overwrites an existing file.',
     '- The package manager is a fact of the project: the lock file decides it (`pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `bun.lock*` → bun, `package-lock.json` → npm, otherwise npm).',
     '- Install dependencies with `run_command` (`npm install --no-audit --no-fund`, `pnpm install`, `yarn`, `bun install`). Do not hand-edit `package-lock.json` and do not add packages that the task does not need.',
-    '- Pin the tools of the stack in `devDependencies`: `vite ^7.0.0`, `sass ^1.80.0`, `less ^4.2.0`, `typescript ^5.6.0`. A version of `*` takes the newest package of the registry and is not a lock.',
+    '- Pin the tools of the stack in `devDependencies`: `vite ^7.0.0`, `sass ^1.80.0`, `less ^4.2.0`, `typescript ^7.1.2`. A version of `*` takes the newest package of the registry and is not a lock.',
     '- Do not run `npm run dev` or `npm run preview` through `run_command`: they never exit. For a live server use `run_background`; for verification run `npm run build` and read the output.',
     '- Readiness means: manifest exists and parses, the lock/manager is known, `node_modules` holds every package of the manifest, `build` script exists, `index.html` exists, the entry script and the entry stylesheet exist, the style compiler is in the manifest, and the styles are wired into the page.',
     '',
